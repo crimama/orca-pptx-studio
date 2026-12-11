@@ -1,0 +1,38 @@
+{
+  "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json",
+  "manifestVersion": 2,
+  "execution": "sandboxed-ui",
+  "id": "pptx-studio",
+  "name": "PPTX Studio",
+  "version": "0.1.0",
+  "description": "View and edit PowerPoint (.pptx, .pptm, .ppsx, .potx) presentations directly inside Orca tabs with lossless OOXML saving.",
+  "author": {
+    "name": "crimama",
+    "url": "https://github.com/crimama"
+  },
+  "repository": "https://github.com/crimama/orca-pptx-studio",
+  "homepage": "https://github.com/crimama/orca-pptx-studio",
+  "license": "MIT",
+  "icon": "assets/icon.png",
+  "engines": {
+    "orca": ">=1.4.248"
+  },
+  "contributes": {
+    "customEditors": [
+      {
+        "id": "pptx-editor",
+        "title": "PPTX Editor",
+        "extensions": [
+          ".pptx",
+          ".pptm",
+          ".ppsx",
+          ".potx"
+        ],
+        "entry": "editor/index.html",
+        "priority": "default",
+        "contentKind": "bytes",
+        "frame": "isolated"
+      }
+    ]
+  }
+}
