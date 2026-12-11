@@ -45,6 +45,7 @@ const REL_TYPE_NOTES = "http://schemas.openxmlformats.org/officeDocument/2006/re
 const REL_TYPE_LAYOUT = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout";
 const REL_TYPE_MASTER = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster";
 const REL_TYPE_THEME = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme";
+const REL_TYPE_IMAGE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
 const CT_SLIDE = "application/vnd.openxmlformats-officedocument.presentationml.slide+xml";
 const CT_NOTES = "application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml";
 
@@ -1253,7 +1254,18 @@ export class PptxDeck {
     if (!el) return false;
     const tag = localName(el);
 
-    // Shape fill & stroke
+    // Rotation on xfrm
+    if (Number.isFinite(patch.rotation)) {
+      const xfrmParent = tag === "graphicFrame" ? el : tag === "grpSp" ? child(el, "grpSpPr") : child(el, "spPr");
+      const xfrm = xfrmParent ? child(xfrmParent, "xfrm") : null;
+      if (xfrm) {
+        const deg = ((patch.rotation % 360) + 360) % 360;
+        if (deg === 0) xfrm.removeAttribute("rot");
+        else xfrm.setAttribute("rot", String(Math.round(deg * 60000)));
+      }
+    }
+
+    // Shape fill, opacity & stroke
     if (tag === "sp" || tag === "cxnSp" || tag === "pic") {
       const spPr = child(el, "spPr");
       if (spPr) {
@@ -1270,13 +1282,36 @@ export class PptxDeck {
               const sf = createEl(doc, NS_A, "a:solidFill");
               const clr = createEl(doc, NS_A, "a:srgbClr");
               clr.setAttribute("val", hex);
+              if (Number.isFinite(patch.fillOpacity) && patch.fillOpacity < 1) {
+                const alpha = createEl(doc, NS_A, "a:alpha");
+                alpha.setAttribute("val", String(Math.round(Math.max(0.05, Math.min(1, patch.fillOpacity)) * 100000)));
+                clr.appendChild(alpha);
+              }
               sf.appendChild(clr);
               spPr.insertBefore(sf, insertBefore);
             }
           }
+        } else if (Number.isFinite(patch.fillOpacity)) {
+          const sf = child(spPr, "solidFill");
+          const clr = sf ? children(sf)[0] : null;
+          if (clr) {
+            removeChildren(clr, ["alpha"]);
+            if (patch.fillOpacity < 0.999) {
+              const alpha = createEl(doc, NS_A, "a:alpha");
+              alpha.setAttribute("val", String(Math.round(Math.max(0.05, Math.min(1, patch.fillOpacity)) * 100000)));
+              clr.appendChild(alpha);
+            }
+          }
         }
 
-        if (patch.noStroke || patch.strokeColor || Number.isFinite(patch.strokeWidthPt)) {
+        if (
+          patch.noStroke ||
+          patch.strokeColor ||
+          Number.isFinite(patch.strokeWidthPt) ||
+          patch.strokeDash ||
+          patch.headEnd ||
+          patch.tailEnd
+        ) {
           let ln = child(spPr, "ln");
           if (!ln) {
             ln = createEl(doc, NS_A, "a:ln");
@@ -1301,6 +1336,29 @@ export class PptxDeck {
                 ln.insertBefore(sf, ln.firstChild);
               }
             }
+            if (patch.strokeDash) {
+              removeChildren(ln, ["prstDash"]);
+              const dashEl = createEl(doc, NS_A, "a:prstDash");
+              dashEl.setAttribute("val", patch.strokeDash);
+              const ref = child(ln, "headEnd") || child(ln, "tailEnd") || null;
+              ln.insertBefore(dashEl, ref);
+            }
+            if (patch.headEnd) {
+              removeChildren(ln, ["headEnd"]);
+              if (patch.headEnd !== "none") {
+                const he = createEl(doc, NS_A, "a:headEnd");
+                he.setAttribute("type", patch.headEnd);
+                ln.insertBefore(he, child(ln, "tailEnd") || null);
+              }
+            }
+            if (patch.tailEnd) {
+              removeChildren(ln, ["tailEnd"]);
+              if (patch.tailEnd !== "none") {
+                const te = createEl(doc, NS_A, "a:tailEnd");
+                te.setAttribute("type", patch.tailEnd);
+                ln.appendChild(te);
+              }
+            }
           }
         }
       }
@@ -1312,20 +1370,42 @@ export class PptxDeck {
       typeof patch.bold === "boolean" ||
       typeof patch.italic === "boolean" ||
       typeof patch.underline === "boolean" ||
+      typeof patch.strike === "boolean" ||
+      typeof patch.bullet === "boolean" ||
       Boolean(patch.textColor) ||
-      Boolean(patch.align);
+      Boolean(patch.fontFamily) ||
+      Boolean(patch.align) ||
+      Boolean(patch.valign);
 
     if (hasTextPatch && tag === "sp") {
       const txBody = child(el, "txBody");
       if (txBody) {
+        if (patch.valign) {
+          let bodyPr = child(txBody, "bodyPr");
+          if (!bodyPr) {
+            bodyPr = createEl(doc, NS_A, "a:bodyPr");
+            txBody.insertBefore(bodyPr, txBody.firstChild);
+          }
+          bodyPr.setAttribute("anchor", patch.valign);
+        }
         for (const p of children(txBody, "p")) {
-          if (patch.align) {
+          if (patch.align || typeof patch.bullet === "boolean") {
             let pPr = child(p, "pPr");
             if (!pPr) {
               pPr = createEl(doc, NS_A, "a:pPr");
               p.insertBefore(pPr, p.firstChild);
             }
-            pPr.setAttribute("algn", patch.align);
+            if (patch.align) pPr.setAttribute("algn", patch.align);
+            if (typeof patch.bullet === "boolean") {
+              removeChildren(pPr, ["buNone", "buChar", "buAutoNum"]);
+              if (patch.bullet) {
+                const bu = createEl(doc, NS_A, "a:buChar");
+                bu.setAttribute("char", "•");
+                pPr.appendChild(bu);
+              } else {
+                pPr.appendChild(createEl(doc, NS_A, "a:buNone"));
+              }
+            }
           }
           const rPrTargets = [];
           for (const r of children(p, "r")) {
@@ -1352,6 +1432,9 @@ export class PptxDeck {
             if (typeof patch.underline === "boolean") {
               rPr.setAttribute("u", patch.underline ? "sng" : "none");
             }
+            if (typeof patch.strike === "boolean") {
+              rPr.setAttribute("strike", patch.strike ? "sngStrike" : "noStrike");
+            }
             if (patch.textColor) {
               const hex = cssToOoxmlHex(patch.textColor);
               if (hex) {
@@ -1362,6 +1445,15 @@ export class PptxDeck {
                 sf.appendChild(clr);
                 rPr.insertBefore(sf, rPr.firstChild);
               }
+            }
+            if (patch.fontFamily) {
+              removeChildren(rPr, ["latin", "ea"]);
+              const latin = createEl(doc, NS_A, "a:latin");
+              latin.setAttribute("typeface", patch.fontFamily);
+              const ea = createEl(doc, NS_A, "a:ea");
+              ea.setAttribute("typeface", patch.fontFamily);
+              rPr.appendChild(latin);
+              rPr.appendChild(ea);
             }
           }
         }
@@ -1381,7 +1473,11 @@ export class PptxDeck {
 
     const id = nextShapeId(doc);
     const isTextBox = kind === "textbox";
-    const prst = isTextBox ? "rect" : (kind === "ellipse" ? "ellipse" : kind === "roundRect" ? "roundRect" : "rect");
+    const allowedPrsts = new Set([
+      "rect", "roundRect", "ellipse", "triangle", "diamond",
+      "rightArrow", "leftArrow", "upArrow", "downArrow", "chevron", "hexagon",
+    ]);
+    const prst = isTextBox ? "rect" : (allowedPrsts.has(kind) ? kind : "rect");
     const boxX = Math.round(x ?? this.slideWidthEmu * 0.25);
     const boxY = Math.round(y ?? this.slideHeightEmu * 0.3);
     const boxCx = Math.round(cx ?? this.slideWidthEmu * (isTextBox ? 0.45 : 0.24));
@@ -1392,7 +1488,7 @@ export class PptxDeck {
     const nvSpPr = createEl(doc, NS_P, "p:nvSpPr");
     const cNvPr = createEl(doc, NS_P, "p:cNvPr");
     cNvPr.setAttribute("id", String(id));
-    cNvPr.setAttribute("name", isTextBox ? `TextBox ${id}` : `Shape ${id}`);
+    cNvPr.setAttribute("name", isTextBox ? `TextBox ${id}` : `${prst} ${id}`);
     const cNvSpPr = createEl(doc, NS_P, "p:cNvSpPr");
     if (isTextBox) cNvSpPr.setAttribute("txBox", "1");
     const nvPr = createEl(doc, NS_P, "p:nvPr");
@@ -1473,6 +1569,515 @@ export class PptxDeck {
 
     const drawCount = children(spTree).filter((c) => DRAWABLE_TAGS.has(localName(c))).length;
     return String(drawCount - 1);
+  }
+
+  addConnector(slideIndex, { headEnd = "none", tailEnd = "triangle", strokeColor = "#1A73E8", strokeWidthPt = 2, x, y, cx, cy } = {}) {
+    const entry = this.slideEntries[slideIndex];
+    if (!entry) return null;
+    const doc = this.xmlDocs.get(entry.path);
+    const spTree = child(child(doc?.documentElement, "cSld"), "spTree");
+    if (!spTree) return null;
+
+    const id = nextShapeId(doc);
+    const boxX = Math.round(x ?? this.slideWidthEmu * 0.25);
+    const boxY = Math.round(y ?? this.slideHeightEmu * 0.5);
+    const boxCx = Math.round(cx ?? this.slideWidthEmu * 0.35);
+    const boxCy = Math.round(cy ?? 0);
+
+    const cxn = createEl(doc, NS_P, "p:cxnSp");
+    const nv = createEl(doc, NS_P, "p:nvCxnSpPr");
+    const cNvPr = createEl(doc, NS_P, "p:cNvPr");
+    cNvPr.setAttribute("id", String(id));
+    cNvPr.setAttribute("name", `Connector ${id}`);
+    nv.appendChild(cNvPr);
+    nv.appendChild(createEl(doc, NS_P, "p:cNvCxnSpPr"));
+    nv.appendChild(createEl(doc, NS_P, "p:nvPr"));
+    cxn.appendChild(nv);
+
+    const spPr = createEl(doc, NS_P, "p:spPr");
+    const xfrm = createEl(doc, NS_A, "a:xfrm");
+    const off = createEl(doc, NS_A, "a:off");
+    off.setAttribute("x", String(boxX));
+    off.setAttribute("y", String(boxY));
+    const ext = createEl(doc, NS_A, "a:ext");
+    ext.setAttribute("cx", String(boxCx));
+    ext.setAttribute("cy", String(boxCy));
+    xfrm.appendChild(off);
+    xfrm.appendChild(ext);
+    spPr.appendChild(xfrm);
+
+    const geom = createEl(doc, NS_A, "a:prstGeom");
+    geom.setAttribute("prst", "line");
+    geom.appendChild(createEl(doc, NS_A, "a:avLst"));
+    spPr.appendChild(geom);
+
+    const ln = createEl(doc, NS_A, "a:ln");
+    ln.setAttribute("w", String(Math.round(strokeWidthPt * EMU_PER_PT)));
+    const sf = createEl(doc, NS_A, "a:solidFill");
+    const clr = createEl(doc, NS_A, "a:srgbClr");
+    clr.setAttribute("val", cssToOoxmlHex(strokeColor) || "1A73E8");
+    sf.appendChild(clr);
+    ln.appendChild(sf);
+    if (headEnd && headEnd !== "none") {
+      const he = createEl(doc, NS_A, "a:headEnd");
+      he.setAttribute("type", headEnd);
+      ln.appendChild(he);
+    }
+    if (tailEnd && tailEnd !== "none") {
+      const te = createEl(doc, NS_A, "a:tailEnd");
+      te.setAttribute("type", tailEnd);
+      ln.appendChild(te);
+    }
+    spPr.appendChild(ln);
+    cxn.appendChild(spPr);
+
+    spTree.appendChild(cxn);
+    this._markDirty(entry.path);
+    const drawCount = children(spTree).filter((c) => DRAWABLE_TAGS.has(localName(c))).length;
+    return String(drawCount - 1);
+  }
+
+  addTable(slideIndex, { rows = 3, cols = 3, x, y, cx, cy } = {}) {
+    const entry = this.slideEntries[slideIndex];
+    if (!entry) return null;
+    const doc = this.xmlDocs.get(entry.path);
+    const spTree = child(child(doc?.documentElement, "cSld"), "spTree");
+    if (!spTree) return null;
+
+    const rCount = Math.max(1, Math.min(20, Math.round(rows)));
+    const cCount = Math.max(1, Math.min(12, Math.round(cols)));
+    const id = nextShapeId(doc);
+    const boxX = Math.round(x ?? this.slideWidthEmu * 0.12);
+    const boxY = Math.round(y ?? this.slideHeightEmu * 0.22);
+    const boxCx = Math.round(cx ?? this.slideWidthEmu * 0.76);
+    const boxCy = Math.round(cy ?? Math.min(this.slideHeightEmu * 0.55, rCount * 520000));
+    const colW = Math.round(boxCx / cCount);
+    const rowH = Math.round(boxCy / rCount);
+
+    const gf = createEl(doc, NS_P, "p:graphicFrame");
+    const nv = createEl(doc, NS_P, "p:nvGraphicFramePr");
+    const cNvPr = createEl(doc, NS_P, "p:cNvPr");
+    cNvPr.setAttribute("id", String(id));
+    cNvPr.setAttribute("name", `Table ${id}`);
+    nv.appendChild(cNvPr);
+    nv.appendChild(createEl(doc, NS_P, "p:cNvGraphicFramePr"));
+    nv.appendChild(createEl(doc, NS_P, "p:nvPr"));
+    gf.appendChild(nv);
+
+    const xfrm = createEl(doc, NS_P, "p:xfrm");
+    const off = createEl(doc, NS_A, "a:off");
+    off.setAttribute("x", String(boxX));
+    off.setAttribute("y", String(boxY));
+    const ext = createEl(doc, NS_A, "a:ext");
+    ext.setAttribute("cx", String(boxCx));
+    ext.setAttribute("cy", String(boxCy));
+    xfrm.appendChild(off);
+    xfrm.appendChild(ext);
+    gf.appendChild(xfrm);
+
+    const graphic = createEl(doc, NS_A, "a:graphic");
+    const gData = createEl(doc, NS_A, "a:graphicData");
+    gData.setAttribute("uri", "http://schemas.openxmlformats.org/drawingml/2006/table");
+
+    const tbl = createEl(doc, NS_A, "a:tbl");
+    const tblPr = createEl(doc, NS_A, "a:tblPr");
+    tblPr.setAttribute("firstRow", "1");
+    tblPr.setAttribute("bandRow", "1");
+    tbl.appendChild(tblPr);
+
+    const tblGrid = createEl(doc, NS_A, "a:tblGrid");
+    for (let c = 0; c < cCount; c++) {
+      const gc = createEl(doc, NS_A, "a:gridCol");
+      gc.setAttribute("w", String(colW));
+      tblGrid.appendChild(gc);
+    }
+    tbl.appendChild(tblGrid);
+
+    const makeCell = (text, isHeader) => {
+      const tc = createEl(doc, NS_A, "a:tc");
+      const txBody = createEl(doc, NS_A, "a:txBody");
+      txBody.appendChild(createEl(doc, NS_A, "a:bodyPr"));
+      txBody.appendChild(createEl(doc, NS_A, "a:lstStyle"));
+      const p = createEl(doc, NS_A, "a:p");
+      const pPr = createEl(doc, NS_A, "a:pPr");
+      pPr.setAttribute("algn", isHeader ? "ctr" : "l");
+      p.appendChild(pPr);
+      const r = createEl(doc, NS_A, "a:r");
+      const rPr = createEl(doc, NS_A, "a:rPr");
+      rPr.setAttribute("lang", "ko-KR");
+      rPr.setAttribute("sz", "1300");
+      if (isHeader) rPr.setAttribute("b", "1");
+      const sf = createEl(doc, NS_A, "a:solidFill");
+      const clr = createEl(doc, NS_A, "a:srgbClr");
+      clr.setAttribute("val", isHeader ? "FFFFFF" : "1C1C1E");
+      sf.appendChild(clr);
+      rPr.appendChild(sf);
+      r.appendChild(rPr);
+      const t = createEl(doc, NS_A, "a:t");
+      t.textContent = text;
+      r.appendChild(t);
+      p.appendChild(r);
+      txBody.appendChild(p);
+      tc.appendChild(txBody);
+
+      const tcPr = createEl(doc, NS_A, "a:tcPr");
+      tcPr.setAttribute("anchor", "ctr");
+      for (const side of ["a:lnL", "a:lnR", "a:lnT", "a:lnB"]) {
+        const ln = createEl(doc, NS_A, side);
+        ln.setAttribute("w", String(Math.round(0.75 * EMU_PER_PT)));
+        const lsf = createEl(doc, NS_A, "a:solidFill");
+        const lclr = createEl(doc, NS_A, "a:srgbClr");
+        lclr.setAttribute("val", "CBD5E1");
+        lsf.appendChild(lclr);
+        ln.appendChild(lsf);
+        tcPr.appendChild(ln);
+      }
+      const bg = createEl(doc, NS_A, "a:solidFill");
+      const bgClr = createEl(doc, NS_A, "a:srgbClr");
+      bgClr.setAttribute("val", isHeader ? "1E3A5F" : "FFFFFF");
+      bg.appendChild(bgClr);
+      tcPr.appendChild(bg);
+      tc.appendChild(tcPr);
+      return tc;
+    };
+
+    for (let r = 0; r < rCount; r++) {
+      const tr = createEl(doc, NS_A, "a:tr");
+      tr.setAttribute("h", String(rowH));
+      for (let c = 0; c < cCount; c++) {
+        tr.appendChild(makeCell(r === 0 ? `열 ${c + 1}` : "", r === 0));
+      }
+      tbl.appendChild(tr);
+    }
+
+    gData.appendChild(tbl);
+    graphic.appendChild(gData);
+    gf.appendChild(graphic);
+    spTree.appendChild(gf);
+    this._markDirty(entry.path);
+    const drawCount = children(spTree).filter((c) => DRAWABLE_TAGS.has(localName(c))).length;
+    return String(drawCount - 1);
+  }
+
+  addTableRow(slideIndex, elemPath) {
+    const entry = this.slideEntries[slideIndex];
+    if (!entry) return false;
+    const doc = this.xmlDocs.get(entry.path);
+    const el = doc ? resolveElementXmlNode(doc, elemPath) : null;
+    const tbl = el ? findFirst(el, "tbl") : null;
+    if (!tbl) return false;
+    const rows = children(tbl, "tr");
+    const templateRow = rows[rows.length - 1];
+    if (!templateRow) return false;
+    const clone = templateRow.cloneNode(true);
+    for (const tc of children(clone, "tc")) {
+      const txBody = child(tc, "txBody");
+      if (txBody) applyPlainTextToTxBody(doc, txBody, "");
+    }
+    tbl.appendChild(clone);
+    this._markDirty(entry.path);
+    return true;
+  }
+
+  deleteTableRow(slideIndex, elemPath, rowIndex = -1) {
+    const entry = this.slideEntries[slideIndex];
+    if (!entry) return false;
+    const doc = this.xmlDocs.get(entry.path);
+    const el = doc ? resolveElementXmlNode(doc, elemPath) : null;
+    const tbl = el ? findFirst(el, "tbl") : null;
+    if (!tbl) return false;
+    const rows = children(tbl, "tr");
+    if (rows.length <= 1) return false;
+    const idx = rowIndex >= 0 && rowIndex < rows.length ? rowIndex : rows.length - 1;
+    tbl.removeChild(rows[idx]);
+    this._markDirty(entry.path);
+    return true;
+  }
+
+  addTableCol(slideIndex, elemPath) {
+    const entry = this.slideEntries[slideIndex];
+    if (!entry) return false;
+    const doc = this.xmlDocs.get(entry.path);
+    const el = doc ? resolveElementXmlNode(doc, elemPath) : null;
+    const tbl = el ? findFirst(el, "tbl") : null;
+    if (!tbl) return false;
+    const tblGrid = child(tbl, "tblGrid");
+    if (tblGrid) {
+      const cols = children(tblGrid, "gridCol");
+      const lastW = cols.length ? numAttr(cols[cols.length - 1], "w", 1500000) : 1500000;
+      const gc = createEl(doc, NS_A, "a:gridCol");
+      gc.setAttribute("w", String(lastW));
+      tblGrid.appendChild(gc);
+    }
+    for (const tr of children(tbl, "tr")) {
+      const cells = children(tr, "tc");
+      const lastCell = cells[cells.length - 1];
+      if (!lastCell) continue;
+      const clone = lastCell.cloneNode(true);
+      const txBody = child(clone, "txBody");
+      if (txBody) applyPlainTextToTxBody(doc, txBody, "");
+      tr.appendChild(clone);
+    }
+    this._markDirty(entry.path);
+    return true;
+  }
+
+  deleteTableCol(slideIndex, elemPath, colIndex = -1) {
+    const entry = this.slideEntries[slideIndex];
+    if (!entry) return false;
+    const doc = this.xmlDocs.get(entry.path);
+    const el = doc ? resolveElementXmlNode(doc, elemPath) : null;
+    const tbl = el ? findFirst(el, "tbl") : null;
+    if (!tbl) return false;
+    const tblGrid = child(tbl, "tblGrid");
+    const gridCols = tblGrid ? children(tblGrid, "gridCol") : [];
+    if (gridCols.length <= 1) return false;
+    const idx = colIndex >= 0 && colIndex < gridCols.length ? colIndex : gridCols.length - 1;
+    tblGrid.removeChild(gridCols[idx]);
+    for (const tr of children(tbl, "tr")) {
+      const cells = children(tr, "tc");
+      if (cells[idx]) tr.removeChild(cells[idx]);
+    }
+    this._markDirty(entry.path);
+    return true;
+  }
+
+  addImage(slideIndex, { bytes, mimeType = "image/png", widthPx = 400, heightPx = 300 } = {}) {
+    const entry = this.slideEntries[slideIndex];
+    if (!entry || !bytes) return null;
+    const doc = this.xmlDocs.get(entry.path);
+    const spTree = child(child(doc?.documentElement, "cSld"), "spTree");
+    if (!spTree) return null;
+
+    const extMap = {
+      "image/png": "png",
+      "image/jpeg": "jpg",
+      "image/gif": "gif",
+      "image/webp": "webp",
+      "image/svg+xml": "svg",
+    };
+    const ext = extMap[mimeType] || "png";
+    let n = 1;
+    while (this.zip.file(`ppt/media/image${n}.${ext}`)) n++;
+    const mediaPath = `ppt/media/image${n}.${ext}`;
+    const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    this.zip.file(mediaPath, u8, { compression: "STORE" });
+    this._ensureDefaultContentType(ext, mimeType);
+
+    const slideRelsPath = relsPathFor(entry.path);
+    let slideRelsDoc = this.xmlDocs.get(slideRelsPath);
+    if (!slideRelsDoc) {
+      slideRelsDoc = this.parseXml(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="${NS_REL}"/>`);
+      this.xmlDocs.set(slideRelsPath, slideRelsDoc);
+    }
+    const rId = this._nextRelId(slideRelsDoc);
+    const relEl = createEl(slideRelsDoc, NS_REL, "Relationship");
+    relEl.setAttribute("Id", rId);
+    relEl.setAttribute("Type", REL_TYPE_IMAGE);
+    relEl.setAttribute("Target", `../media/image${n}.${ext}`);
+    slideRelsDoc.documentElement.appendChild(relEl);
+    this._markDirty(slideRelsPath);
+
+    // Fit image cleanly within 60% of slide while keeping aspect ratio
+    const maxW = this.slideWidthEmu * 0.6;
+    const maxH = this.slideHeightEmu * 0.6;
+    const ratio = (widthPx || 400) / Math.max(1, heightPx || 300);
+    let cx = Math.min(maxW, Math.round((widthPx || 400) * 9525));
+    let cy = Math.round(cx / ratio);
+    if (cy > maxH) {
+      cy = Math.round(maxH);
+      cx = Math.round(cy * ratio);
+    }
+    const x = Math.round((this.slideWidthEmu - cx) / 2);
+    const y = Math.round((this.slideHeightEmu - cy) / 2);
+    const id = nextShapeId(doc);
+
+    const pic = createEl(doc, NS_P, "p:pic");
+    const nv = createEl(doc, NS_P, "p:nvPicPr");
+    const cNvPr = createEl(doc, NS_P, "p:cNvPr");
+    cNvPr.setAttribute("id", String(id));
+    cNvPr.setAttribute("name", `Picture ${id}`);
+    nv.appendChild(cNvPr);
+    nv.appendChild(createEl(doc, NS_P, "p:cNvPicPr"));
+    nv.appendChild(createEl(doc, NS_P, "p:nvPr"));
+    pic.appendChild(nv);
+
+    const blipFill = createEl(doc, NS_P, "p:blipFill");
+    const blip = createEl(doc, NS_A, "a:blip");
+    if (typeof blip.setAttributeNS === "function") blip.setAttributeNS(NS_R, "r:embed", rId);
+    else blip.setAttribute("r:embed", rId);
+    blipFill.appendChild(blip);
+    const stretch = createEl(doc, NS_A, "a:stretch");
+    stretch.appendChild(createEl(doc, NS_A, "a:fillRect"));
+    blipFill.appendChild(stretch);
+    pic.appendChild(blipFill);
+
+    const spPr = createEl(doc, NS_P, "p:spPr");
+    const xfrm = createEl(doc, NS_A, "a:xfrm");
+    const off = createEl(doc, NS_A, "a:off");
+    off.setAttribute("x", String(x));
+    off.setAttribute("y", String(y));
+    const extEl = createEl(doc, NS_A, "a:ext");
+    extEl.setAttribute("cx", String(cx));
+    extEl.setAttribute("cy", String(cy));
+    xfrm.appendChild(off);
+    xfrm.appendChild(extEl);
+    spPr.appendChild(xfrm);
+    const geom = createEl(doc, NS_A, "a:prstGeom");
+    geom.setAttribute("prst", "rect");
+    geom.appendChild(createEl(doc, NS_A, "a:avLst"));
+    spPr.appendChild(geom);
+    pic.appendChild(spPr);
+
+    spTree.appendChild(pic);
+    this._markDirty(entry.path);
+    const drawCount = children(spTree).filter((c) => DRAWABLE_TAGS.has(localName(c))).length;
+    return String(drawCount - 1);
+  }
+
+  setSlideBackground(slideIndex, hexColorOrNull) {
+    const entry = this.slideEntries[slideIndex];
+    if (!entry) return false;
+    const doc = this.xmlDocs.get(entry.path);
+    const cSld = child(doc?.documentElement, "cSld");
+    if (!cSld) return false;
+    removeChildren(cSld, ["bg"]);
+    if (hexColorOrNull) {
+      const hex = cssToOoxmlHex(hexColorOrNull);
+      if (hex) {
+        const bg = createEl(doc, NS_P, "p:bg");
+        const bgPr = createEl(doc, NS_P, "p:bgPr");
+        const sf = createEl(doc, NS_A, "a:solidFill");
+        const clr = createEl(doc, NS_A, "a:srgbClr");
+        clr.setAttribute("val", hex);
+        sf.appendChild(clr);
+        bgPr.appendChild(sf);
+        bgPr.appendChild(createEl(doc, NS_A, "a:effectLst"));
+        bg.appendChild(bgPr);
+        cSld.insertBefore(bg, child(cSld, "spTree") || cSld.firstChild);
+      }
+    }
+    this._markDirty(entry.path);
+    return true;
+  }
+
+  alignElementOnSlide(slideIndex, elemPath, mode) {
+    const slideData = this.getSlideData(slideIndex);
+    if (!slideData) return false;
+    const findEl = (list) => {
+      for (const e of list) {
+        if (e.path === elemPath) return e;
+        if (e.children) {
+          const f = findEl(e.children);
+          if (f) return f;
+        }
+      }
+      return null;
+    };
+    const el = findEl(slideData.elements);
+    if (!el || !el.editable) return false;
+    const next = { x: el.xfrm.x, y: el.xfrm.y, cx: el.xfrm.cx, cy: el.xfrm.cy };
+    if (mode === "centerH") next.x = Math.round((this.slideWidthEmu - el.xfrm.cx) / 2);
+    if (mode === "centerV") next.y = Math.round((this.slideHeightEmu - el.xfrm.cy) / 2);
+    return this.updateElementTransform(slideIndex, elemPath, next);
+  }
+
+  copyElement(slideIndex, elemPath) {
+    const entry = this.slideEntries[slideIndex];
+    if (!entry || String(elemPath).includes(".")) return null;
+    const doc = this.xmlDocs.get(entry.path);
+    const el = doc ? resolveElementXmlNode(doc, elemPath) : null;
+    if (!el) return null;
+    // Also record any embedded image rel targets so cross-slide paste works cleanly
+    const rels = parseRelsDoc(this.xmlDocs.get(relsPathFor(entry.path)), entry.path);
+    const mediaRefs = {};
+    for (const blip of descendants(el, "blip")) {
+      const rId = attr(blip, "r:embed") || attr(blip, "embed");
+      if (rId && rels.has(rId)) mediaRefs[rId] = rels.get(rId);
+    }
+    const wrapper = createEl(doc, NS_P, "p:clip");
+    wrapper.setAttribute("xmlns:a", NS_A);
+    wrapper.setAttribute("xmlns:r", NS_R);
+    wrapper.setAttribute("xmlns:p", NS_P);
+    wrapper.appendChild(el.cloneNode(true));
+    return {
+      sourceSlidePath: entry.path,
+      xml: this.serializeXml(wrapper),
+      mediaRefs,
+    };
+  }
+
+  pasteElement(targetSlideIndex, clipboard) {
+    const entry = this.slideEntries[targetSlideIndex];
+    if (!entry || !clipboard?.xml) return null;
+    const doc = this.xmlDocs.get(entry.path);
+    const spTree = child(child(doc?.documentElement, "cSld"), "spTree");
+    if (!spTree) return null;
+
+    const parsed = this.parseXml(clipboard.xml);
+    const rawNode = children(parsed.documentElement)[0];
+    if (!rawNode) return null;
+    const imported = typeof doc.importNode === "function" ? doc.importNode(rawNode, true) : rawNode.cloneNode(true);
+
+    const newId = nextShapeId(doc);
+    for (const cNvPr of descendants(imported, "cNvPr")) {
+      cNvPr.setAttribute("id", String(newId));
+      break;
+    }
+
+    // Re-bind image rels if pasting onto a different slide
+    if (clipboard.mediaRefs && Object.keys(clipboard.mediaRefs).length > 0 && clipboard.sourceSlidePath !== entry.path) {
+      const relsPath = relsPathFor(entry.path);
+      let relsDoc = this.xmlDocs.get(relsPath);
+      if (!relsDoc) {
+        relsDoc = this.parseXml(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="${NS_REL}"/>`);
+        this.xmlDocs.set(relsPath, relsDoc);
+      }
+      const rIdMap = new Map();
+      for (const [oldId, relInfo] of Object.entries(clipboard.mediaRefs)) {
+        const nextId = this._nextRelId(relsDoc);
+        const relEl = createEl(relsDoc, NS_REL, "Relationship");
+        relEl.setAttribute("Id", nextId);
+        relEl.setAttribute("Type", relInfo.type);
+        relEl.setAttribute("Target", relInfo.target);
+        relsDoc.documentElement.appendChild(relEl);
+        rIdMap.set(oldId, nextId);
+      }
+      this._markDirty(relsPath);
+      for (const blip of descendants(imported, "blip")) {
+        const oldId = attr(blip, "r:embed") || attr(blip, "embed");
+        if (oldId && rIdMap.has(oldId)) {
+          if (typeof blip.setAttributeNS === "function") blip.setAttributeNS(NS_R, "r:embed", rIdMap.get(oldId));
+          else blip.setAttribute("r:embed", rIdMap.get(oldId));
+        }
+      }
+    }
+
+    const xfrm = findFirst(imported, "xfrm");
+    const off = xfrm ? child(xfrm, "off") : null;
+    if (off) {
+      off.setAttribute("x", String((numAttr(off, "x", 0) || 0) + 190500));
+      off.setAttribute("y", String((numAttr(off, "y", 0) || 0) + 190500));
+    }
+
+    spTree.appendChild(imported);
+    this._markDirty(entry.path);
+    const drawCount = children(spTree).filter((c) => DRAWABLE_TAGS.has(localName(c))).length;
+    return String(drawCount - 1);
+  }
+
+  _ensureDefaultContentType(extension, contentType) {
+    const ctDoc = this.xmlDocs.get("[Content_Types].xml");
+    if (!ctDoc) return;
+    const extLower = extension.toLowerCase();
+    for (const def of descendants(ctDoc.documentElement, "Default")) {
+      if ((attr(def, "Extension") || "").toLowerCase() === extLower) return;
+    }
+    const def = createEl(ctDoc, NS_CT, "Default");
+    def.setAttribute("Extension", extLower);
+    def.setAttribute("ContentType", contentType);
+    ctDoc.documentElement.insertBefore(def, ctDoc.documentElement.firstChild);
+    this._markDirty("[Content_Types].xml");
   }
 
   deleteElement(slideIndex, elemPath) {

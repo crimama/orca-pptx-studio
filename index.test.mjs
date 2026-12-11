@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { JSZip } from "./editor/vendor/jszip.mjs";
 import { PptxDeck, txBodyPlainText } from "./editor/ooxml/model.mjs";
+import { DocxDocument } from "./editor/ooxml/docx-model.mjs";
+import { XlsxWorkbook } from "./editor/ooxml/xlsx-model.mjs";
 import { resolveColorElement } from "./editor/ooxml/colors.mjs";
 import { resolveCssFont } from "./editor/render.mjs";
 
@@ -173,7 +175,8 @@ function serializeMiniNode(node) {
 }
 
 function serializeMiniXml(doc) {
-  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n${serializeMiniNode(doc.documentElement)}`;
+  const root = doc.documentElement || doc;
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n${serializeMiniNode(root)}`;
 }
 
 const xmlCodec = { parseXml: parseMiniXml, serializeXml: serializeMiniXml };
@@ -335,4 +338,157 @@ test("loads PPTX, edits text/table/transform/style/notes/slides, and round-trips
   assert.equal(txBodyPlainText(reloaded.getSlideData(1).elements[0].txBody), "수정된 제목\n부제목");
   assert.equal(reloaded.getSlideData(1).notesText, "발표자 핵심 포인트");
   assert.equal(reloaded.getSlideData(2).hidden, true);
+});
+
+test("PPTX supports connectors, tables, image embedding, background, rotation, copy/paste across slides", async () => {
+  const bytes = await makeSamplePptxBytes();
+  const deck = await PptxDeck.load(bytes, xmlCodec);
+
+  // Add arrow connector, table, and image
+  const arrowPath = deck.addConnector(0, { tailEnd: "triangle", strokeColor: "#2563EB", strokeWidthPt: 2.5 });
+  assert.ok(arrowPath);
+  const tblPath = deck.addTable(0, { rows: 2, cols: 2 });
+  assert.ok(tblPath);
+  assert.equal(deck.addTableRow(0, tblPath), true);
+  assert.equal(deck.addTableCol(0, tblPath), true);
+  let s0 = deck.getSlideData(0);
+  const addedTbl = s0.elements.find((e) => e.path === tblPath);
+  assert.equal(addedTbl.table.rows.length, 3);
+  assert.equal(addedTbl.table.rows[0].cells.length, 3);
+  assert.equal(deck.deleteTableRow(0, tblPath), true);
+  assert.equal(deck.deleteTableCol(0, tblPath), true);
+
+  // Embed 1x1 PNG image
+  const tinyPng = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82]);
+  const picPath = deck.addImage(0, { bytes: tinyPng, mimeType: "image/png", widthPx: 200, heightPx: 100 });
+  assert.ok(picPath);
+
+  // Background color, font family, strike, bullet, valign, rotation, align center
+  assert.equal(deck.setSlideBackground(0, "#F8FAFC"), true);
+  assert.equal(
+    deck.updateElementStyle(0, "0", {
+      fontFamily: "NanumSquare ExtraBold",
+      strike: true,
+      bullet: true,
+      valign: "ctr",
+      rotation: 15,
+      fillColor: "#FFFFFF",
+      fillOpacity: 0.5,
+      strokeColor: "#0F172A",
+      strokeDash: "dash",
+    }),
+    true,
+  );
+  assert.equal(deck.alignElementOnSlide(0, "0", "centerH"), true);
+
+  // Copy shape from slide 0 and paste onto slide 1
+  const clip = deck.copyElement(0, "0");
+  assert.ok(clip?.xml);
+  const pastedPath = deck.pasteElement(1, clip);
+  assert.ok(pastedPath);
+
+  const exported = await deck.exportBytes();
+  const reloaded = await PptxDeck.load(exported, xmlCodec);
+  const rs0 = reloaded.getSlideData(0);
+  assert.equal(rs0.background.color, "#f8fafc");
+  assert.equal(rs0.elements[0].xfrm.rot, 15);
+  assert.equal(rs0.elements[0].txBody.anchor, "ctr");
+  assert.equal(rs0.elements[0].txBody.paragraphs[0].bullet, "•");
+  assert.equal(rs0.elements[0].txBody.paragraphs[0].runs[0].strike, true);
+  assert.equal(reloaded.getSlideData(1).elements.length, 2);
+});
+
+test("DOCX loads, resolves styles, edits paragraphs and tables, and round-trips losslessly", async () => {
+  const zip = new JSZip();
+  zip.file("word/styles.xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:style w:type="paragraph" w:styleId="1"><w:name w:val="heading 1"/><w:pPr><w:outlineLvl w:val="0"/></w:pPr><w:rPr><w:b/><w:sz w:val="32"/></w:rPr></w:style>
+</w:styles>`);
+  zip.file("word/document.xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:pPr><w:pStyle w:val="1"/></w:pPr><w:r><w:t>연구 개요</w:t></w:r></w:p>
+    <w:p><w:r><w:t>초기 본문</w:t></w:r></w:p>
+    <w:sectPr/>
+  </w:body>
+</w:document>`);
+  const bytes = await zip.generateAsync({ type: "uint8array" });
+
+  const doc = await DocxDocument.load(bytes, xmlCodec);
+  assert.equal(doc.getBlocks().length, 2);
+  assert.equal(doc.getOutline().length, 1);
+  assert.equal(doc.getOutline()[0].text, "연구 개요");
+
+  assert.equal(doc.updateParagraphText(1, "수정된 본문 내용"), true);
+  assert.equal(doc.updateParagraphStyle(1, { bold: true, align: "center", fontSizePt: 14, color: "#2563EB" }), true);
+  const newP = doc.insertParagraph(1, { text: "추가 문단", headingLevel: 1 });
+  assert.equal(newP, 2);
+  const tblIdx = doc.insertTable(2, { rows: 2, cols: 2 });
+  assert.equal(tblIdx, 3);
+  assert.equal(doc.updateTableCellText(tblIdx, 1, 0, "데이터 A"), true);
+  assert.equal(doc.addTableRow(tblIdx), true);
+
+  assert.equal(doc.search("데이터 A").length, 1);
+
+  const exported = await doc.exportBytes();
+  const reloaded = await DocxDocument.load(exported, xmlCodec);
+  const blocks = reloaded.getBlocks();
+  assert.equal(blocks.length, 4);
+  assert.equal(blocks[1].plainText, "수정된 본문 내용");
+  assert.equal(blocks[1].align, "center");
+  assert.equal(blocks[3].kind, "table");
+  assert.equal(blocks[3].rows.length, 3);
+  assert.equal(blocks[3].rows[1].cells[0].plainText, "데이터 A");
+});
+
+test("XLSX loads, evaluates formulas, edits cells/rows/sheets, and round-trips losslessly", async () => {
+  const zip = new JSZip();
+  zip.file("[Content_Types].xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+</Types>`);
+  zip.file("xl/workbook.xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets><sheet name="요약" sheetId="1" r:id="rId1"/></sheets>
+</workbook>`);
+  zip.file("xl/_rels/workbook.xml.rels", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+</Relationships>`);
+  zip.file("xl/sharedStrings.xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si><t>항목</t></si><si><t>점수</t></si></sst>`);
+  zip.file("xl/worksheets/sheet1.xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    <row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row>
+    <row r="2"><c r="A2" t="inlineStr"><is><t>모델1</t></is></c><c r="B2"><v>80</v></c></row>
+    <row r="3"><c r="A3" t="inlineStr"><is><t>모델2</t></is></c><c r="B3"><v>95</v></c></row>
+  </sheetData>
+</worksheet>`);
+  const bytes = await zip.generateAsync({ type: "uint8array" });
+
+  const wb = await XlsxWorkbook.load(bytes, xmlCodec);
+  assert.equal(wb.sheetCount, 1);
+  assert.equal(wb.getSheetData(0).cells.get("0,0").display, "항목");
+
+  // Edit cells including SUM formula & text
+  assert.equal(wb.setCellValue(0, 3, 0, "합계"), true);
+  assert.equal(wb.setCellValue(0, 3, 1, "=SUM(B2:B3)"), true);
+  assert.equal(wb.getSheetData(0).cells.get("3,1").display, "175");
+  assert.equal(wb.getSheetData(0).cells.get("3,1").raw, "=SUM(B2:B3)");
+
+  // Add and rename sheet
+  const s2 = wb.addSheet("결과");
+  assert.equal(s2, 1);
+  assert.equal(wb.renameSheet(s2, "실험결과"), true);
+  assert.equal(wb.setCellValue(s2, 0, 0, "완료"), true);
+  assert.equal(wb.search("완료").length, 1);
+
+  const exported = await wb.exportBytes();
+  const reloaded = await XlsxWorkbook.load(exported, xmlCodec);
+  assert.equal(reloaded.sheetCount, 2);
+  assert.equal(reloaded.sheets[1].name, "실험결과");
+  assert.equal(reloaded.getSheetData(0).cells.get("3,1").display, "175");
+  assert.equal(reloaded.getSheetData(1).cells.get("0,0").display, "완료");
 });

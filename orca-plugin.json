@@ -3,9 +3,9 @@
   "manifestVersion": 2,
   "execution": "sandboxed-ui",
   "id": "pptx-studio",
-  "name": "PPTX Studio",
-  "version": "0.1.0",
-  "description": "View and edit PowerPoint (.pptx, .pptm, .ppsx, .potx) presentations directly inside Orca tabs with lossless OOXML saving.",
+  "name": "Office Studio",
+  "version": "0.2.0",
+  "description": "View and edit PowerPoint (.pptx), Word (.docx), and Excel (.xlsx) files offline inside Orca tabs with lossless OOXML saving.",
   "author": {
     "name": "crimama",
     "url": "https://github.com/crimama"
@@ -21,12 +21,16 @@
     "customEditors": [
       {
         "id": "pptx-editor",
-        "title": "PPTX Editor",
+        "title": "Office Editor",
         "extensions": [
           ".pptx",
           ".pptm",
           ".ppsx",
-          ".potx"
+          ".potx",
+          ".docx",
+          ".docm",
+          ".xlsx",
+          ".xlsm"
         ],
         "entry": "editor/index.html",
         "priority": "default",
