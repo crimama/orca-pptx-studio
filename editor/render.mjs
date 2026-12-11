@@ -350,9 +350,16 @@ export function renderSlideSurface(doc, deck, slideData, options = {}) {
   const {
     interactive = true,
     selectedPath = null,
+    selectedPaths = null,
+    selectedCell = null,
     highlightedPaths = null,
     hideTextForPath = null,
   } = options;
+
+  const selList = selectedPaths
+    ? Array.from(selectedPaths)
+    : (selectedPath !== null ? [selectedPath] : []);
+  const selSet = new Set(selList);
 
   const surface = doc.createElement("div");
   surface.className = "pptx-slide-surface";
@@ -523,6 +530,14 @@ export function renderSlideSurface(doc, deck, slideData, options = {}) {
               td.dataset.elemPath = el.path;
               td.dataset.tableRow = String(rIdx);
               td.dataset.tableCol = String(cIdx);
+              if (
+                selectedCell &&
+                selectedCell.elemPath === el.path &&
+                selectedCell.row === rIdx &&
+                selectedCell.col === cIdx
+              ) {
+                td.classList.add("pptx-td-selected");
+              }
             }
             if (cell.gridSpan > 1) td.colSpan = cell.gridSpan;
             if (cell.rowSpan > 1) td.rowSpan = cell.rowSpan;
@@ -543,6 +558,31 @@ export function renderSlideSurface(doc, deck, slideData, options = {}) {
         });
         tbl.appendChild(tbody);
         node.appendChild(tbl);
+
+        // Interactive column & row divider handles when this table is selected
+        if (interactive && !isBackgroundLayer && selSet.has(el.path) && selList.length === 1) {
+          let accX = 0;
+          for (let c = 0; c < el.table.colFractions.length; c++) {
+            accX += el.table.colFractions[c] * w;
+            const colHandle = doc.createElement("div");
+            colHandle.className = "pptx-col-resizer";
+            colHandle.style.left = `${accX}px`;
+            colHandle.dataset.elemPath = el.path;
+            colHandle.dataset.tableColResize = String(c);
+            node.appendChild(colHandle);
+          }
+          const totalRowPx = el.table.rows.reduce((s, r) => s + (r.heightPx || 24), 0) || 1;
+          let accY = 0;
+          for (let r = 0; r < el.table.rows.length; r++) {
+            accY += ((el.table.rows[r].heightPx || 24) / totalRowPx) * h;
+            const rowHandle = doc.createElement("div");
+            rowHandle.className = "pptx-row-resizer";
+            rowHandle.style.top = `${accY}px`;
+            rowHandle.dataset.elemPath = el.path;
+            rowHandle.dataset.tableRowResize = String(r);
+            node.appendChild(rowHandle);
+          }
+        }
       }
 
       targetParent.appendChild(node);
@@ -556,13 +596,17 @@ export function renderSlideSurface(doc, deck, slideData, options = {}) {
   // Editable slide elements layer
   renderElementList(slideData.elements, surface, false);
 
-  // Selection box + 8 resize handles
-  if (interactive && selectedPath !== null) {
-    const selectedEl = findElementByPath(slideData.elements, selectedPath);
-    if (selectedEl) {
+  // Selection box(es) + 8 resize handles (single) or multi-select outlines + bounding box
+  if (interactive && selList.length > 0) {
+    const selectedEls = selList
+      .map((p) => findElementByPath(slideData.elements, p))
+      .filter(Boolean);
+
+    if (selectedEls.length === 1) {
+      const selectedEl = selectedEls[0];
       const box = doc.createElement("div");
       box.className = "pptx-selection-box";
-      box.dataset.elemPath = selectedPath;
+      box.dataset.elemPath = selectedEl.path;
       box.style.left = `${emuToPx(selectedEl.xfrm.x)}px`;
       box.style.top = `${emuToPx(selectedEl.xfrm.y)}px`;
       box.style.width = `${Math.max(4, emuToPx(selectedEl.xfrm.cx))}px`;
@@ -577,6 +621,34 @@ export function renderSlideSurface(doc, deck, slideData, options = {}) {
         }
       }
       surface.appendChild(box);
+    } else if (selectedEls.length > 1) {
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      for (const el of selectedEls) {
+        const x = emuToPx(el.xfrm.x);
+        const y = emuToPx(el.xfrm.y);
+        const w = Math.max(4, emuToPx(el.xfrm.cx));
+        const h = Math.max(4, emuToPx(el.xfrm.cy));
+        minX = Math.min(minX, x);
+        minY = Math.min(minY, y);
+        maxX = Math.max(maxX, x + w);
+        maxY = Math.max(maxY, y + h);
+
+        const itemBox = doc.createElement("div");
+        itemBox.className = "pptx-selection-box pptx-selection-multi-item";
+        itemBox.dataset.elemPath = el.path;
+        itemBox.style.left = `${x}px`;
+        itemBox.style.top = `${y}px`;
+        itemBox.style.width = `${w}px`;
+        itemBox.style.height = `${h}px`;
+        surface.appendChild(itemBox);
+      }
+      const groupBox = doc.createElement("div");
+      groupBox.className = "pptx-selection-group-bounds";
+      groupBox.style.left = `${minX}px`;
+      groupBox.style.top = `${minY}px`;
+      groupBox.style.width = `${Math.max(4, maxX - minX)}px`;
+      groupBox.style.height = `${Math.max(4, maxY - minY)}px`;
+      surface.appendChild(groupBox);
     }
   }
 

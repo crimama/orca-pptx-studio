@@ -30,18 +30,31 @@ export async function mountDocxEditor(container, { bytes, fileType, readOnly, on
             <option value="3">제목 3</option>
           </select>
           <input data-role="font-size" class="size-input" type="number" min="7" max="72" step="1" value="11" title="글자 크기(pt)" />
+          <select data-role="line-height" class="select-ctrl" title="줄간격">
+            <option value="">줄간격</option>
+            <option value="1">1.0×</option>
+            <option value="1.15">1.15×</option>
+            <option value="1.3">1.3×</option>
+            <option value="1.5">1.5×</option>
+            <option value="1.8">1.8×</option>
+            <option value="2">2.0×</option>
+          </select>
           <button data-act="bold" class="btn btn-icon" title="굵게"><b>B</b></button>
           <button data-act="italic" class="btn btn-icon" title="기울임"><i>I</i></button>
           <button data-act="underline" class="btn btn-icon" title="밑줄"><u>U</u></button>
-          <button data-act="align-l" class="btn btn-icon" title="왼쪽 정렬">좌</button>
-          <button data-act="align-c" class="btn btn-icon" title="가운데 정렬">중</button>
-          <button data-act="align-r" class="btn btn-icon" title="오른쪽 정렬">우</button>
+          <button data-act="align-l" class="btn btn-icon" title="가로 왼쪽 정렬">좌</button>
+          <button data-act="align-c" class="btn btn-icon" title="가로 가운데 정렬">중</button>
+          <button data-act="align-r" class="btn btn-icon" title="가로 오른쪽 정렬">우</button>
+          <button data-act="valign-t" class="btn btn-icon" title="셀 위쪽 정렬" hidden>상</button>
+          <button data-act="valign-c" class="btn btn-icon" title="셀 세로 중앙" hidden>중</button>
+          <button data-act="valign-b" class="btn btn-icon" title="셀 아래쪽 정렬" hidden>하</button>
           <label class="color-chip" title="글자색">글자<input data-role="color-text" type="color" value="#1c1c1e" /></label>
         </div>
         <div class="divider"></div>
         <div class="toolbar-group">
           <button data-act="add-p" class="btn">+ 문단</button>
           <button data-act="add-tbl" class="btn">+ 표</button>
+          <label data-role="tbl-size-wrap" class="color-chip" hidden>열W<input data-role="tbl-col-w" class="size-input" type="number" min="30" max="700" step="10" />행H<input data-role="tbl-row-h" class="size-input" type="number" min="18" max="400" step="4" /></label>
           <button data-act="tbl-add-row" class="btn" hidden>+ 행</button>
           <button data-act="tbl-del-row" class="btn" hidden>− 행</button>
           <button data-act="del-block" class="btn btn-danger">삭제</button>
@@ -87,7 +100,11 @@ export async function mountDocxEditor(container, { bytes, fileType, readOnly, on
   const savePillEl = qRole("save-pill");
   const headingSelectEl = qRole("heading-select");
   const fontSizeEl = qRole("font-size");
+  const lineHeightEl = qRole("line-height");
   const colorTextEl = qRole("color-text");
+  const tblSizeWrapEl = qRole("tbl-size-wrap");
+  const tblColWEl = qRole("tbl-col-w");
+  const tblRowHEl = qRole("tbl-row-h");
   const searchBarEl = qRole("search-bar");
   const searchInputEl = qRole("search-input");
   const searchCountEl = qRole("search-count");
@@ -97,6 +114,7 @@ export async function mountDocxEditor(container, { bytes, fileType, readOnly, on
 
   const st = {
     selectedBlock: 0,
+    selectedCell: null, // { blockIndex, row, col }
     zoom: 1,
     undoStack: [],
     redoStack: [],
@@ -221,22 +239,31 @@ export async function mountDocxEditor(container, { bytes, fileType, readOnly, on
     const selBlock = blocks[st.selectedBlock] || null;
     const isPara = selBlock?.kind === "paragraph";
     const isTbl = selBlock?.kind === "table";
+    const hasCell = isTbl && st.selectedCell && st.selectedCell.blockIndex === selBlock.blockIndex;
     qAct("tbl-add-row").hidden = !isTbl;
     qAct("tbl-del-row").hidden = !isTbl;
+    tblSizeWrapEl.hidden = !hasCell;
+    for (const a of ["valign-t", "valign-c", "valign-b"]) qAct(a).hidden = !hasCell;
     headingSelectEl.disabled = readOnly || !isPara;
     fontSizeEl.disabled = readOnly || !isPara;
     colorTextEl.disabled = readOnly || !isPara;
-    for (const a of ["bold", "italic", "underline", "align-l", "align-c", "align-r"]) {
-      qAct(a).disabled = readOnly || !isPara;
-    }
+    lineHeightEl.disabled = readOnly || !(isPara || hasCell);
+    for (const a of ["bold", "italic", "underline"]) qAct(a).disabled = readOnly || !isPara;
+    for (const a of ["align-l", "align-c", "align-r"]) qAct(a).disabled = readOnly || !(isPara || hasCell);
     if (isPara) {
       headingSelectEl.value = String(Math.min(3, selBlock.headingLevel || 0));
       const firstRun = selBlock.runs[0];
       fontSizeEl.value = String(Math.round(firstRun?.fontSizePt || 11));
+      lineHeightEl.value = selBlock.lineHeight ? String(Number(selBlock.lineHeight.toFixed(2))) : "";
       qAct("bold").classList.toggle("active", Boolean(firstRun?.bold));
       qAct("italic").classList.toggle("active", Boolean(firstRun?.italic));
       qAct("underline").classList.toggle("active", Boolean(firstRun?.underline));
       if (firstRun?.color && /^#[0-9a-fA-F]{6}$/.test(firstRun.color)) colorTextEl.value = firstRun.color;
+    } else if (hasCell) {
+      const c = selBlock.rows[st.selectedCell.row]?.cells[st.selectedCell.col];
+      lineHeightEl.value = c?.lineHeight ? String(Number(c.lineHeight.toFixed(2))) : "";
+      tblColWEl.value = String(selBlock.colWidthsPx?.[st.selectedCell.col] || 140);
+      tblRowHEl.value = String(selBlock.rows[st.selectedCell.row]?.heightPx || 32);
     }
 
     // Outline
@@ -276,6 +303,7 @@ export async function mountDocxEditor(container, { bytes, fileType, readOnly, on
         pDiv.dataset.blockIndex = String(block.blockIndex);
         pDiv.style.textAlign = block.align === "center" ? "center" : block.align === "right" ? "right" : block.align === "both" ? "justify" : "left";
         if (block.indentLeftPx > 0) pDiv.style.paddingLeft = `${Math.min(180, block.indentLeftPx)}px`;
+        if (block.lineHeight) pDiv.style.lineHeight = String(block.lineHeight);
         if (block.listLevel >= 0 && block.plainText.trim()) {
           const bul = document.createElement("span");
           bul.className = "docx-bullet";
@@ -284,6 +312,7 @@ export async function mountDocxEditor(container, { bytes, fileType, readOnly, on
         }
         renderParagraphRuns(pDiv, block);
         pDiv.addEventListener("click", () => {
+          st.selectedCell = null;
           if (st.selectedBlock !== block.blockIndex) { st.selectedBlock = block.blockIndex; render(); }
         });
         pDiv.addEventListener("dblclick", (e) => {
@@ -304,17 +333,40 @@ export async function mountDocxEditor(container, { bytes, fileType, readOnly, on
 
         const tbl = document.createElement("table");
         tbl.className = "docx-table";
+        if (block.colWidthsPx?.length) {
+          const cg = document.createElement("colgroup");
+          for (const wPx of block.colWidthsPx) {
+            const col = document.createElement("col");
+            if (wPx > 0) col.style.width = `${wPx}px`;
+            cg.appendChild(col);
+          }
+          tbl.appendChild(cg);
+        }
         block.rows.forEach((row, rIdx) => {
           const tr = document.createElement("tr");
+          if (row.heightPx > 0) tr.style.height = `${row.heightPx}px`;
           row.cells.forEach((cell, cIdx) => {
             if (cell.vMergeContinue) return;
             const td = document.createElement("td");
             if (cell.gridSpan > 1) td.colSpan = cell.gridSpan;
             if (cell.fill) td.style.background = cell.fill;
+            td.style.textAlign = cell.align === "center" ? "center" : cell.align === "right" ? "right" : "left";
+            td.style.verticalAlign = cell.valign === "center" ? "middle" : cell.valign === "bottom" ? "bottom" : "top";
+            if (cell.lineHeight) td.style.lineHeight = String(cell.lineHeight);
+            if (st.selectedCell && st.selectedCell.blockIndex === block.blockIndex && st.selectedCell.row === rIdx && st.selectedCell.col === cIdx) {
+              td.classList.add("docx-td-selected");
+            }
             td.textContent = cell.plainText;
+            td.addEventListener("click", (e) => {
+              e.stopPropagation();
+              st.selectedBlock = block.blockIndex;
+              st.selectedCell = { blockIndex: block.blockIndex, row: rIdx, col: cIdx };
+              render();
+            });
             td.addEventListener("dblclick", (e) => {
               e.stopPropagation();
               st.selectedBlock = block.blockIndex;
+              st.selectedCell = { blockIndex: block.blockIndex, row: rIdx, col: cIdx };
               openBlockEditor(block.blockIndex, td, cell.plainText, (txt) => mutate(() => docModel.updateTableCellText(block.blockIndex, rIdx, cIdx, txt)));
             });
             tr.appendChild(td);
@@ -327,19 +379,42 @@ export async function mountDocxEditor(container, { bytes, fileType, readOnly, on
     }
   }
 
-  const patchPara = (patch) => mutate(() => docModel.updateParagraphStyle(st.selectedBlock, patch));
+  const patchParaOrCell = (patch) => {
+    if (st.selectedCell && st.selectedCell.blockIndex === st.selectedBlock && (patch.align || patch.valign || Number.isFinite(patch.lineHeight))) {
+      mutate(() => docModel.updateTableCellStyle(st.selectedCell.blockIndex, st.selectedCell.row, st.selectedCell.col, patch));
+      return;
+    }
+    mutate(() => docModel.updateParagraphStyle(st.selectedBlock, patch));
+  };
   qAct("undo").addEventListener("click", undo);
   qAct("redo").addEventListener("click", redo);
   qAct("save").addEventListener("click", () => { closeActiveEditor(true); onSaveRequest(); });
-  headingSelectEl.addEventListener("change", () => patchPara({ headingLevel: Number(headingSelectEl.value) }));
-  fontSizeEl.addEventListener("change", () => { if (Number.isFinite(Number(fontSizeEl.value))) patchPara({ fontSizePt: Number(fontSizeEl.value) }); });
-  qAct("bold").addEventListener("click", () => patchPara({ bold: !qAct("bold").classList.contains("active") }));
-  qAct("italic").addEventListener("click", () => patchPara({ italic: !qAct("italic").classList.contains("active") }));
-  qAct("underline").addEventListener("click", () => patchPara({ underline: !qAct("underline").classList.contains("active") }));
-  qAct("align-l").addEventListener("click", () => patchPara({ align: "left" }));
-  qAct("align-c").addEventListener("click", () => patchPara({ align: "center" }));
-  qAct("align-r").addEventListener("click", () => patchPara({ align: "right" }));
-  colorTextEl.addEventListener("change", () => patchPara({ color: colorTextEl.value }));
+  headingSelectEl.addEventListener("change", () => patchParaOrCell({ headingLevel: Number(headingSelectEl.value) }));
+  fontSizeEl.addEventListener("change", () => { if (Number.isFinite(Number(fontSizeEl.value))) patchParaOrCell({ fontSizePt: Number(fontSizeEl.value) }); });
+  lineHeightEl.addEventListener("change", () => {
+    const v = Number(lineHeightEl.value);
+    if (Number.isFinite(v) && v > 0) patchParaOrCell({ lineHeight: v });
+  });
+  qAct("bold").addEventListener("click", () => patchParaOrCell({ bold: !qAct("bold").classList.contains("active") }));
+  qAct("italic").addEventListener("click", () => patchParaOrCell({ italic: !qAct("italic").classList.contains("active") }));
+  qAct("underline").addEventListener("click", () => patchParaOrCell({ underline: !qAct("underline").classList.contains("active") }));
+  qAct("align-l").addEventListener("click", () => patchParaOrCell({ align: "left" }));
+  qAct("align-c").addEventListener("click", () => patchParaOrCell({ align: "center" }));
+  qAct("align-r").addEventListener("click", () => patchParaOrCell({ align: "right" }));
+  qAct("valign-t").addEventListener("click", () => patchParaOrCell({ valign: "top" }));
+  qAct("valign-c").addEventListener("click", () => patchParaOrCell({ valign: "center" }));
+  qAct("valign-b").addEventListener("click", () => patchParaOrCell({ valign: "bottom" }));
+  colorTextEl.addEventListener("change", () => patchParaOrCell({ color: colorTextEl.value }));
+  tblColWEl.addEventListener("change", () => {
+    if (!st.selectedCell) return;
+    const px = Number(tblColWEl.value);
+    if (Number.isFinite(px)) mutate(() => docModel.setTableColWidth(st.selectedCell.blockIndex, st.selectedCell.col, px));
+  });
+  tblRowHEl.addEventListener("change", () => {
+    if (!st.selectedCell) return;
+    const px = Number(tblRowHEl.value);
+    if (Number.isFinite(px)) mutate(() => docModel.setTableRowHeight(st.selectedCell.blockIndex, st.selectedCell.row, px));
+  });
 
   qAct("add-p").addEventListener("click", () => {
     const idx = mutate(() => docModel.insertParagraph(st.selectedBlock, { text: "새 문단" }));

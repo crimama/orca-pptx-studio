@@ -492,3 +492,110 @@ test("XLSX loads, evaluates formulas, edits cells/rows/sheets, and round-trips l
   assert.equal(reloaded.getSheetData(0).cells.get("3,1").display, "175");
   assert.equal(reloaded.getSheetData(1).cells.get("0,0").display, "완료");
 });
+
+test("v0.3.0: PPTX multi-select move/align/delete, line spacing, table col/row resize, and cell alignment", async () => {
+  const bytes = await makeSamplePptxBytes();
+  const deck = await PptxDeck.load(bytes, xmlCodec);
+
+  // Add a 2nd shape so we have multiple top-level shapes + table
+  const p2 = deck.addShape(0, { kind: "rect", x: 3000000, y: 1200000, cx: 2000000, cy: 800000, text: "박스" });
+  assert.equal(p2, "2");
+
+  // Multi-select move
+  assert.equal(deck.moveElements(0, ["0", "2"], 100000, 50000), true);
+  let s0 = deck.getSlideData(0);
+  assert.equal(s0.elements[0].xfrm.x, 1014400);
+  assert.equal(s0.elements[2].xfrm.x, 3100000);
+
+  // Multi-select align left
+  assert.equal(deck.alignElements(0, ["0", "2"], "left"), true);
+  s0 = deck.getSlideData(0);
+  assert.equal(s0.elements[0].xfrm.x, s0.elements[2].xfrm.x);
+
+  // Line spacing on shape
+  assert.equal(deck.updateElementStyle(0, "0", { lineHeight: 1.5 }), true);
+
+  // Table cell alignment, line spacing, fill, and col/row resizing on element "1"
+  assert.equal(
+    deck.updateTableCellStyle(0, "1", 0, 0, {
+      align: "ctr",
+      valign: "b",
+      lineHeight: 1.4,
+      fillColor: "#FEF08A",
+    }),
+    true,
+  );
+  assert.equal(deck.resizeTableCol(0, "1", 0, 500000), true);
+  assert.equal(deck.setTableRowHeight(0, "1", 0, 1200000), true);
+
+  // Multi-select duplicate & delete
+  const dups = deck.duplicateElements(0, ["0", "2"]);
+  assert.equal(dups.length, 2);
+  assert.equal(deck.deleteElements(0, dups), true);
+
+  const exported = await deck.exportBytes();
+  const reloaded = await PptxDeck.load(exported, xmlCodec);
+  const rs0 = reloaded.getSlideData(0);
+  assert.equal(rs0.elements[0].txBody.paragraphs[0].lineHeight, 1.5);
+  const tbl = rs0.elements[1].table;
+  assert.equal(tbl.colWidthsEmu[0], 3500000);
+  assert.equal(tbl.colWidthsEmu[1], 2500000);
+  assert.equal(tbl.rows[0].heightEmu, 1200000);
+  const c00 = tbl.rows[0].cells[0];
+  assert.equal(c00.anchor, "b");
+  assert.equal(c00.fill.color, "#fef08a");
+  assert.equal(c00.txBody.paragraphs[0].align, "ctr");
+  assert.equal(c00.txBody.paragraphs[0].lineHeight, 1.4);
+});
+
+test("v0.3.0: DOCX line spacing, cell alignment, table sizing & XLSX col/row resize and cell alignment", async () => {
+  // DOCX check
+  const dZip = new JSZip();
+  dZip.file("word/document.xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:r><w:t>문단</w:t></w:r></w:p>
+    <w:tbl><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid>
+      <w:tr><w:tc><w:p><w:r><w:t>셀</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>셀2</w:t></w:r></w:p></w:tc></w:tr>
+    </w:tbl>
+    <w:sectPr/>
+  </w:body>
+</w:document>`);
+  const dDoc = await DocxDocument.load(await dZip.generateAsync({ type: "uint8array" }), xmlCodec);
+  assert.equal(dDoc.updateParagraphStyle(0, { lineHeight: 1.5 }), true);
+  assert.equal(dDoc.updateTableCellStyle(1, 0, 0, { align: "center", valign: "bottom", lineHeight: 1.3 }), true);
+  assert.equal(dDoc.setTableColWidth(1, 0, 240), true);
+  assert.equal(dDoc.setTableRowHeight(1, 0, 48), true);
+  const dReload = await DocxDocument.load(await dDoc.exportBytes(), xmlCodec);
+  const dBlocks = dReload.getBlocks();
+  assert.equal(dBlocks[0].lineHeight, 1.5);
+  assert.equal(dBlocks[1].colWidthsPx[0], 240);
+  assert.equal(dBlocks[1].rows[0].heightPx, 48);
+  assert.equal(dBlocks[1].rows[0].cells[0].align, "center");
+  assert.equal(dBlocks[1].rows[0].cells[0].valign, "bottom");
+
+  // XLSX check
+  const xZip = new JSZip();
+  xZip.file("xl/workbook.xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets><sheet name="S1" sheetId="1" r:id="rId1"/></sheets>
+</workbook>`);
+  xZip.file("xl/_rels/workbook.xml.rels", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+</Relationships>`);
+  xZip.file("xl/worksheets/sheet1.xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Hello</t></is></c></row></sheetData>
+</worksheet>`);
+  const wb = await XlsxWorkbook.load(await xZip.generateAsync({ type: "uint8array" }), xmlCodec);
+  assert.equal(wb.setColWidth(0, 0, 180), true);
+  assert.equal(wb.setRowHeight(0, 0, 44), true);
+  assert.equal(wb.setCellAlignment(0, 0, 0, { horizontal: "center", vertical: "bottom" }), true);
+  const wbReload = await XlsxWorkbook.load(await wb.exportBytes(), xmlCodec);
+  const sData = wbReload.getSheetData(0);
+  assert.ok(sData.colWidthsPx.get(0) >= 175 && sData.colWidthsPx.get(0) <= 185);
+  assert.ok(sData.rowHeightsPx.get(0) >= 42 && sData.rowHeightsPx.get(0) <= 46);
+  assert.equal(sData.cells.get("0,0").style.align, "center");
+  assert.equal(sData.cells.get("0,0").style.valign, "bottom");
+});

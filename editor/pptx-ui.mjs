@@ -1,5 +1,7 @@
 /**
  * Rich WYSIWYG PPTX editor view mounted inside Office Studio's unified shell.
+ * Supports multi-select (Shift/Cmd-click, marquee drag, Ctrl+A), batch move/align/style/copy/paste,
+ * direct table column/row resizing, in-cell alignment/styling, and line spacing.
  */
 
 import { PptxDeck, txBodyPlainText } from "./ooxml/model.mjs";
@@ -103,17 +105,29 @@ export async function mountPptxEditor(container, { bytes, fileType, readOnly, in
           <button data-act="font-dec" class="btn btn-icon" title="글자 작게">A−</button>
           <input data-role="font-size" class="size-input" type="number" min="6" max="144" step="1" title="글자 크기(pt)" />
           <button data-act="font-inc" class="btn btn-icon" title="글자 크게">A+</button>
+          <select data-role="line-height" class="select-ctrl" title="줄간격">
+            <option value="">줄간격</option>
+            <option value="0.9">0.9×</option>
+            <option value="1">1.0×</option>
+            <option value="1.15">1.15×</option>
+            <option value="1.25">1.25×</option>
+            <option value="1.4">1.4×</option>
+            <option value="1.5">1.5×</option>
+            <option value="1.75">1.75×</option>
+            <option value="2">2.0×</option>
+          </select>
           <button data-act="bold" class="btn btn-icon" title="굵게"><b>B</b></button>
           <button data-act="italic" class="btn btn-icon" title="기울임"><i>I</i></button>
           <button data-act="underline" class="btn btn-icon" title="밑줄"><u>U</u></button>
           <button data-act="strike" class="btn btn-icon" title="취소선"><s>S</s></button>
           <button data-act="bullet" class="btn btn-icon" title="글머리 기호 토글">•</button>
-          <button data-act="align-l" class="btn btn-icon" title="왼쪽 정렬">좌</button>
-          <button data-act="align-c" class="btn btn-icon" title="가운데 정렬">중</button>
-          <button data-act="align-r" class="btn btn-icon" title="오른쪽 정렬">우</button>
-          <button data-act="valign-t" class="btn btn-icon" title="위쪽 맞춤">상</button>
-          <button data-act="valign-c" class="btn btn-icon" title="세로 중앙">중</button>
-          <button data-act="valign-b" class="btn btn-icon" title="아래쪽 맞춤">하</button>
+          <button data-act="align-l" class="btn btn-icon" title="가로 왼쪽 정렬">좌</button>
+          <button data-act="align-c" class="btn btn-icon" title="가로 가운데 정렬">중</button>
+          <button data-act="align-r" class="btn btn-icon" title="가로 오른쪽 정렬">우</button>
+          <button data-act="align-j" class="btn btn-icon" title="양쪽 맞춤">양</button>
+          <button data-act="valign-t" class="btn btn-icon" title="세로 위쪽 맞춤">상</button>
+          <button data-act="valign-c" class="btn btn-icon" title="세로 중앙 맞춤">중</button>
+          <button data-act="valign-b" class="btn btn-icon" title="세로 아래쪽 맞춤">하</button>
           <label class="color-chip" title="글자색">글자<input data-role="color-text" type="color" value="#1c1c1e" /></label>
           <div class="divider"></div>
         </div>
@@ -146,10 +160,26 @@ export async function mountPptxEditor(container, { bytes, fileType, readOnly, in
         </div>
 
         <div data-role="table-group" class="toolbar-group" hidden>
+          <label class="color-chip" title="선택 셀 배경색">셀배경<input data-role="cell-fill" type="color" value="#ffffff" /></label>
+          <button data-act="cell-nofill" class="btn" title="셀 배경 투명">투명</button>
+          <label class="color-chip" title="선택 열 너비(px)">열W<input data-role="cell-col-w" class="size-input" type="number" min="24" max="1200" step="10" /></label>
+          <label class="color-chip" title="선택 행 높이(px)">행H<input data-role="cell-row-h" class="size-input" type="number" min="18" max="600" step="4" /></label>
           <button data-act="tbl-add-row" class="btn">+ 행</button>
           <button data-act="tbl-del-row" class="btn">− 행</button>
           <button data-act="tbl-add-col" class="btn">+ 열</button>
           <button data-act="tbl-del-col" class="btn">− 열</button>
+          <div class="divider"></div>
+        </div>
+
+        <div data-role="multi-align-group" class="toolbar-group" hidden>
+          <button data-act="align-obj-l" class="btn" title="왼쪽 맞춤">⇤좌</button>
+          <button data-act="align-obj-ch" class="btn" title="가로 중앙 맞춤">↔중</button>
+          <button data-act="align-obj-r" class="btn" title="오른쪽 맞춤">우⇥</button>
+          <button data-act="align-obj-t" class="btn" title="위쪽 맞춤">⇡상</button>
+          <button data-act="align-obj-cv" class="btn" title="세로 중앙 맞춤">↕중</button>
+          <button data-act="align-obj-b" class="btn" title="아래쪽 맞춤">하⇣</button>
+          <button data-act="dist-h" class="btn" title="가로 균등 분배 (3개 이상)">가로분배</button>
+          <button data-act="dist-v" class="btn" title="세로 균등 분배 (3개 이상)">세로분배</button>
           <div class="divider"></div>
         </div>
 
@@ -224,6 +254,7 @@ export async function mountPptxEditor(container, { bytes, fileType, readOnly, in
   const textGroupEl = qRole("text-group");
   const shapeGroupEl = qRole("shape-group");
   const tableGroupEl = qRole("table-group");
+  const multiAlignGroupEl = qRole("multi-align-group");
   const searchBarEl = qRole("search-bar");
   const searchInputEl = qRole("search-input");
   const searchCountEl = qRole("search-count");
@@ -239,16 +270,23 @@ export async function mountPptxEditor(container, { bytes, fileType, readOnly, in
   const slideBgInputEl = qRole("slide-bg");
   const fontFamilyEl = qRole("font-family");
   const fontSizeEl = qRole("font-size");
+  const lineHeightEl = qRole("line-height");
   const colorTextEl = qRole("color-text");
   const colorFillEl = qRole("color-fill");
   const fillOpacityEl = qRole("fill-opacity");
   const colorStrokeEl = qRole("color-stroke");
   const strokeWidthEl = qRole("stroke-width");
   const strokeDashEl = qRole("stroke-dash");
+  const cellFillEl = qRole("cell-fill");
+  const cellColWEl = qRole("cell-col-w");
+  const cellRowHEl = qRole("cell-row-h");
 
   const st = {
     slideIndex: Math.max(0, Math.min(initialSlideIndex, Math.max(0, deck.slideCount - 1))),
-    selectedPath: null,
+    /** @type {string[]} */
+    selectedPaths: [],
+    /** @type {{ elemPath: string, row: number, col: number } | null} */
+    selectedCell: null,
     zoomMode: "fit",
     zoom: 1,
     currentScale: 1,
@@ -258,8 +296,10 @@ export async function mountPptxEditor(container, { bytes, fileType, readOnly, in
     activeInlineEditor: null,
     searchMatches: [],
     searchIndex: -1,
-    clipboard: null,
+    clipboard: [],
   };
+
+  const primaryPath = () => (st.selectedPaths.length > 0 ? st.selectedPaths[0] : null);
 
   function setSaveState(kind, label) {
     savePillEl.dataset.state = kind;
@@ -290,50 +330,87 @@ export async function mountPptxEditor(container, { bytes, fileType, readOnly, in
   }
 
   function updateFormatBar(slideData) {
-    if (!slideData || st.selectedPath === null || readOnly) {
+    if (!slideData || st.selectedPaths.length === 0 || readOnly) {
       formatBarEl.hidden = true;
       return;
     }
-    const el = findElementByPath(slideData.elements, st.selectedPath);
-    if (!el) {
+    const selectedEls = st.selectedPaths
+      .map((p) => findElementByPath(slideData.elements, p))
+      .filter(Boolean);
+    if (selectedEls.length === 0) {
       formatBarEl.hidden = true;
       return;
     }
+
     formatBarEl.hidden = false;
-    selLabelEl.textContent = el.name || el.kind;
+    const multi = selectedEls.length > 1;
+    const firstEl = selectedEls[0];
+    const hasShape = selectedEls.some((e) => e.kind === "shape");
+    const isSingleTable = selectedEls.length === 1 && firstEl.kind === "table";
+    const activeCell =
+      isSingleTable && st.selectedCell && st.selectedCell.elemPath === firstEl.path
+        ? firstEl.table.rows[st.selectedCell.row]?.cells[st.selectedCell.col] || null
+        : null;
 
-    const isShape = el.kind === "shape";
-    const isTable = el.kind === "table";
-    textGroupEl.hidden = !isShape;
-    shapeGroupEl.hidden = !(isShape || el.kind === "connector" || el.kind === "picture");
-    tableGroupEl.hidden = !isTable;
+    if (multi) {
+      selLabelEl.textContent = `${selectedEls.length}개 선택됨`;
+    } else if (activeCell) {
+      selLabelEl.textContent = `표 셀 (${st.selectedCell.row + 1}행 ${st.selectedCell.col + 1}열)`;
+    } else {
+      selLabelEl.textContent = firstEl.name || firstEl.kind;
+    }
 
-    if (isShape) {
-      const firstRun = el.txBody?.paragraphs?.flatMap((p) => p.runs || []).find((r) => !r.isBreak);
-      fontSizeEl.value = String(Math.round(firstRun?.fontSizePt || 18));
+    textGroupEl.hidden = !(hasShape || activeCell);
+    shapeGroupEl.hidden = !(selectedEls.some((e) => e.kind === "shape" || e.kind === "connector" || e.kind === "picture"));
+    tableGroupEl.hidden = !isSingleTable;
+    multiAlignGroupEl.hidden = !multi;
+    qAct("dist-h").disabled = selectedEls.length < 3;
+    qAct("dist-v").disabled = selectedEls.length < 3;
+
+    const txSource = activeCell ? activeCell.txBody : selectedEls.find((e) => e.kind === "shape")?.txBody;
+    if (txSource) {
+      const firstRun = txSource.paragraphs?.flatMap((p) => p.runs || []).find((r) => !r.isBreak);
+      fontSizeEl.value = String(Math.round(firstRun?.fontSizePt || 16));
       qAct("bold").classList.toggle("active", Boolean(firstRun?.bold));
       qAct("italic").classList.toggle("active", Boolean(firstRun?.italic));
       qAct("underline").classList.toggle("active", Boolean(firstRun?.underline));
       qAct("strike").classList.toggle("active", Boolean(firstRun?.strike));
-      const hasBullet = Boolean(el.txBody?.paragraphs?.[0]?.bullet);
-      qAct("bullet").classList.toggle("active", hasBullet);
+      qAct("bullet").classList.toggle("active", Boolean(txSource.paragraphs?.[0]?.bullet));
       colorTextEl.value = toHexInput(firstRun?.color, "#1c1c1e");
       fontFamilyEl.value = "";
+      const lh = txSource.paragraphs?.[0]?.lineHeight;
+      lineHeightEl.value = lh ? String(Number(lh.toFixed(2))) : "";
     }
-    if (el.fill?.color) colorFillEl.value = toHexInput(el.fill.color, "#ffffff");
-    if (el.line?.color) colorStrokeEl.value = toHexInput(el.line.color, "#333333");
 
-    const isTopLevel = !String(st.selectedPath).includes(".");
-    for (const a of ["z-forward", "z-backward", "z-front", "z-back", "dup-el", "center-h", "center-v"]) {
-      qAct(a).disabled = !isTopLevel;
+    if (firstEl.fill?.color) colorFillEl.value = toHexInput(firstEl.fill.color, "#ffffff");
+    if (firstEl.line?.color) colorStrokeEl.value = toHexInput(firstEl.line.color, "#333333");
+
+    if (isSingleTable) {
+      const colIdx = st.selectedCell?.col ?? 0;
+      const rowIdx = st.selectedCell?.row ?? 0;
+      const colEmu = firstEl.table.colWidthsEmu[colIdx] || 0;
+      const rowEmu = firstEl.table.rows[rowIdx]?.heightEmu || 0;
+      cellColWEl.value = colEmu ? String(Math.round(emuToPx(colEmu))) : "";
+      cellRowHEl.value = rowEmu ? String(Math.round(emuToPx(rowEmu))) : "";
+      cellFillEl.value = toHexInput(activeCell?.fill?.color, "#ffffff");
     }
+
+    const singleTop = selectedEls.length === 1 && !String(firstEl.path).includes(".");
+    for (const a of ["z-forward", "z-backward", "z-front", "z-back"]) {
+      qAct(a).disabled = !singleTop;
+    }
+    const allTop = selectedEls.every((e) => !String(e.path).includes("."));
+    qAct("dup-el").disabled = !allTop;
+    qAct("center-h").disabled = multi;
+    qAct("center-v").disabled = multi;
   }
 
   function pushUndo() {
     st.undoStack.push({
       xml: deck.captureXmlSnapshot(),
       slideIndex: st.slideIndex,
-      selectedPath: st.selectedPath,
+      selectedPaths: [...st.selectedPaths],
+      selectedCell: st.selectedCell ? { ...st.selectedCell } : null,
     });
     if (st.undoStack.length > MAX_UNDO) st.undoStack.shift();
     st.redoStack.length = 0;
@@ -359,11 +436,17 @@ export async function mountPptxEditor(container, { bytes, fileType, readOnly, in
   function undo() {
     if (readOnly || st.undoStack.length === 0) return;
     closeInlineEditor(true);
-    st.redoStack.push({ xml: deck.captureXmlSnapshot(), slideIndex: st.slideIndex, selectedPath: st.selectedPath });
+    st.redoStack.push({
+      xml: deck.captureXmlSnapshot(),
+      slideIndex: st.slideIndex,
+      selectedPaths: [...st.selectedPaths],
+      selectedCell: st.selectedCell ? { ...st.selectedCell } : null,
+    });
     const prev = st.undoStack.pop();
     deck.restoreXmlSnapshot(prev.xml);
     st.slideIndex = Math.max(0, Math.min(prev.slideIndex, deck.slideCount - 1));
-    st.selectedPath = prev.selectedPath;
+    st.selectedPaths = prev.selectedPaths || [];
+    st.selectedCell = prev.selectedCell || null;
     renderAll();
     onDirty();
   }
@@ -371,11 +454,17 @@ export async function mountPptxEditor(container, { bytes, fileType, readOnly, in
   function redo() {
     if (readOnly || st.redoStack.length === 0) return;
     closeInlineEditor(true);
-    st.undoStack.push({ xml: deck.captureXmlSnapshot(), slideIndex: st.slideIndex, selectedPath: st.selectedPath });
+    st.undoStack.push({
+      xml: deck.captureXmlSnapshot(),
+      slideIndex: st.slideIndex,
+      selectedPaths: [...st.selectedPaths],
+      selectedCell: st.selectedCell ? { ...st.selectedCell } : null,
+    });
     const next = st.redoStack.pop();
     deck.restoreXmlSnapshot(next.xml);
     st.slideIndex = Math.max(0, Math.min(next.slideIndex, deck.slideCount - 1));
-    st.selectedPath = next.selectedPath;
+    st.selectedPaths = next.selectedPaths || [];
+    st.selectedCell = next.selectedCell || null;
     renderAll();
     onDirty();
   }
@@ -414,7 +503,8 @@ export async function mountPptxEditor(container, { bytes, fileType, readOnly, in
     slideStageEl.textContent = "";
     const surface = renderSlideSurface(document, deck, slideData, {
       interactive: !st.presenting,
-      selectedPath: st.presenting ? null : st.selectedPath,
+      selectedPaths: st.presenting ? [] : st.selectedPaths,
+      selectedCell: st.presenting ? null : st.selectedCell,
       highlightedPaths: activeSearchHighlights(),
       hideTextForPath,
     });
@@ -462,8 +552,7 @@ export async function mountPptxEditor(container, { bytes, fileType, readOnly, in
   function renderThumbnails() {
     railListEl.textContent = "";
     for (let i = 0; i < deck.slideCount; i++) railListEl.appendChild(buildThumbCard(i));
-    const active = railListEl.querySelector(".thumb-card.active");
-    active?.scrollIntoView?.({ block: "nearest" });
+    railListEl.querySelector(".thumb-card.active")?.scrollIntoView?.({ block: "nearest" });
   }
 
   function refreshSingleThumbnail(index) {
@@ -481,7 +570,8 @@ export async function mountPptxEditor(container, { bytes, fileType, readOnly, in
     if (clamped === st.slideIndex && !st.activeInlineEditor) return;
     closeInlineEditor(true);
     st.slideIndex = clamped;
-    st.selectedPath = null;
+    st.selectedPaths = [];
+    st.selectedCell = null;
     renderActiveSlide();
     for (const c of railListEl.querySelectorAll(".thumb-card")) {
       c.classList.toggle("active", Number(c.dataset.slideIndex) === st.slideIndex);
@@ -529,6 +619,7 @@ export async function mountPptxEditor(container, { bytes, fileType, readOnly, in
     ta.style.fontFamily = fontFamily;
     ta.style.fontWeight = String(fontWeight);
     ta.style.fontSize = `${(firstRun?.fontSizePt || 18) * (96 / 72)}px`;
+    if (firstP?.lineHeight) ta.style.lineHeight = String(firstP.lineHeight);
     ta.style.textAlign = firstP?.align === "ctr" ? "center" : firstP?.align === "r" ? "right" : "left";
 
     ta.addEventListener("keydown", (e) => {
@@ -594,20 +685,26 @@ export async function mountPptxEditor(container, { bytes, fileType, readOnly, in
     ta.select();
   }
 
-  /* Drag-to-move & 8-handle resize with center snap guides */
+  /* Pointer Interactions: Multi-Select, Marquee, Drag-Move, 8-Handle Resize, Table Col/Row Resize */
   let activeDrag = null;
   let guideH = null;
   let guideV = null;
+  let marqueeEl = null;
 
-  function clearSnapGuides() {
+  function clearGuidesAndMarquee() {
+    guideH?.remove();
+    guideV?.remove();
+    marqueeEl?.remove();
+    guideH = null;
+    guideV = null;
+    marqueeEl = null;
+  }
+
+  function showSnapGuides(surface, snapX, snapY) {
     guideH?.remove();
     guideV?.remove();
     guideH = null;
     guideV = null;
-  }
-
-  function showSnapGuides(surface, snapX, snapY) {
-    clearSnapGuides();
     if (snapX !== null) {
       guideV = document.createElement("div");
       guideV.className = "snap-guide-v";
@@ -625,16 +722,61 @@ export async function mountPptxEditor(container, { bytes, fileType, readOnly, in
   slideStageEl.addEventListener("pointerdown", (e) => {
     if (st.presenting || st.activeInlineEditor || e.button !== 0) return;
 
-    const handleEl = e.target.closest?.(".pptx-handle");
-    if (handleEl && st.selectedPath !== null && !readOnly) {
+    // 1. Table column divider drag
+    const colResizer = e.target.closest?.("[data-table-col-resize]");
+    if (colResizer && !readOnly) {
       e.preventDefault();
+      e.stopPropagation();
+      activeDrag = {
+        mode: "table-col",
+        elemPath: colResizer.dataset.elemPath,
+        colIndex: Number(colResizer.dataset.tableColResize),
+        startClientX: e.clientX,
+        origLeftPx: parseFloat(colResizer.style.left) || 0,
+        handleEl: colResizer,
+        moved: false,
+      };
+      window.addEventListener("pointermove", onPointerMove);
+      window.addEventListener("pointerup", onPointerUp);
+      return;
+    }
+
+    // 2. Table row divider drag
+    const rowResizer = e.target.closest?.("[data-table-row-resize]");
+    if (rowResizer && !readOnly) {
+      e.preventDefault();
+      e.stopPropagation();
       const slideData = deck.getSlideData(st.slideIndex);
-      const el = slideData ? findElementByPath(slideData.elements, st.selectedPath) : null;
+      const tblEl = findElementByPath(slideData?.elements || [], rowResizer.dataset.elemPath);
+      const rIdx = Number(rowResizer.dataset.tableRowResize);
+      const origHeightEmu = tblEl?.table?.rows[rIdx]?.heightEmu || 370840;
+      activeDrag = {
+        mode: "table-row",
+        elemPath: rowResizer.dataset.elemPath,
+        rowIndex: rIdx,
+        startClientY: e.clientY,
+        origTopPx: parseFloat(rowResizer.style.top) || 0,
+        origHeightEmu,
+        handleEl: rowResizer,
+        moved: false,
+      };
+      window.addEventListener("pointermove", onPointerMove);
+      window.addEventListener("pointerup", onPointerUp);
+      return;
+    }
+
+    // 3. Single-element 8-direction resize handle
+    const handleEl = e.target.closest?.(".pptx-handle");
+    if (handleEl && st.selectedPaths.length === 1 && !readOnly) {
+      e.preventDefault();
+      const p = primaryPath();
+      const slideData = deck.getSlideData(st.slideIndex);
+      const el = slideData ? findElementByPath(slideData.elements, p) : null;
       if (!el || !el.editable) return;
       activeDrag = {
         mode: "resize",
         dir: handleEl.dataset.resizeDir,
-        elemPath: st.selectedPath,
+        elemPath: p,
         startClientX: e.clientX,
         startClientY: e.clientY,
         origX: emuToPx(el.xfrm.x),
@@ -648,34 +790,83 @@ export async function mountPptxEditor(container, { bytes, fileType, readOnly, in
       return;
     }
 
+    // 4. Click on an element (or table cell)
     const targetEl = e.target.closest?.("[data-elem-path]");
+    const tdEl = e.target.closest?.("td[data-table-row]");
+
     if (!targetEl) {
-      if (st.selectedPath !== null) {
-        st.selectedPath = null;
+      // Empty slide area: start marquee rubber-band multi-select
+      if (!e.shiftKey && !(e.ctrlKey || e.metaKey) && (st.selectedPaths.length > 0 || st.selectedCell)) {
+        st.selectedPaths = [];
+        st.selectedCell = null;
         renderActiveSlide();
       }
+      const surface = slideStageEl.querySelector(".pptx-slide-surface");
+      if (!surface) return;
+      const rect = surface.getBoundingClientRect();
+      const scale = st.currentScale || 1;
+      activeDrag = {
+        mode: "marquee",
+        surfaceRect: rect,
+        startX: (e.clientX - rect.left) / scale,
+        startY: (e.clientY - rect.top) / scale,
+        additive: Boolean(e.shiftKey || e.ctrlKey || e.metaKey),
+        moved: false,
+      };
+      window.addEventListener("pointermove", onPointerMove);
+      window.addEventListener("pointerup", onPointerUp);
       return;
     }
 
     const elemPath = targetEl.dataset.elemPath;
-    if (st.selectedPath !== elemPath) {
-      st.selectedPath = elemPath;
+    const isToggle = Boolean(e.shiftKey || e.ctrlKey || e.metaKey);
+
+    if (isToggle) {
+      st.selectedCell = null;
+      if (st.selectedPaths.includes(elemPath)) {
+        st.selectedPaths = st.selectedPaths.filter((p) => p !== elemPath);
+      } else {
+        st.selectedPaths = [...st.selectedPaths, elemPath];
+      }
       renderActiveSlide();
+    } else {
+      const alreadyInMulti = st.selectedPaths.length > 1 && st.selectedPaths.includes(elemPath);
+      if (tdEl) {
+        st.selectedPaths = [elemPath];
+        st.selectedCell = {
+          elemPath,
+          row: Number(tdEl.dataset.tableRow),
+          col: Number(tdEl.dataset.tableCol),
+        };
+        renderActiveSlide();
+      } else if (!alreadyInMulti) {
+        st.selectedCell = null;
+        if (st.selectedPaths.length !== 1 || st.selectedPaths[0] !== elemPath) {
+          st.selectedPaths = [elemPath];
+          renderActiveSlide();
+        }
+      }
     }
-    if (readOnly) return;
+
+    if (readOnly || st.selectedPaths.length === 0) return;
     const slideData = deck.getSlideData(st.slideIndex);
-    const el = slideData ? findElementByPath(slideData.elements, elemPath) : null;
-    if (!el || !el.editable) return;
+    const items = st.selectedPaths
+      .map((p) => findElementByPath(slideData?.elements || [], p))
+      .filter((el) => el && el.editable)
+      .map((el) => ({
+        path: el.path,
+        origX: emuToPx(el.xfrm.x),
+        origY: emuToPx(el.xfrm.y),
+        origW: emuToPx(el.xfrm.cx),
+        origH: emuToPx(el.xfrm.cy),
+      }));
+    if (items.length === 0) return;
 
     activeDrag = {
       mode: "move",
-      elemPath,
+      items,
       startClientX: e.clientX,
       startClientY: e.clientY,
-      origX: emuToPx(el.xfrm.x),
-      origY: emuToPx(el.xfrm.y),
-      origW: emuToPx(el.xfrm.cx),
-      origH: emuToPx(el.xfrm.cy),
       moved: false,
     };
     window.addEventListener("pointermove", onPointerMove);
@@ -685,52 +876,125 @@ export async function mountPptxEditor(container, { bytes, fileType, readOnly, in
   function onPointerMove(e) {
     if (!activeDrag) return;
     const scale = st.currentScale || 1;
+    const surface = slideStageEl.querySelector(".pptx-slide-surface");
+
+    if (activeDrag.mode === "table-col") {
+      const dx = (e.clientX - activeDrag.startClientX) / scale;
+      if (!activeDrag.moved && Math.abs(dx) < 2) return;
+      activeDrag.moved = true;
+      activeDrag.deltaPx = dx;
+      activeDrag.handleEl.style.left = `${activeDrag.origLeftPx + dx}px`;
+      activeDrag.handleEl.classList.add("dragging");
+      return;
+    }
+
+    if (activeDrag.mode === "table-row") {
+      const dy = (e.clientY - activeDrag.startClientY) / scale;
+      if (!activeDrag.moved && Math.abs(dy) < 2) return;
+      activeDrag.moved = true;
+      activeDrag.deltaPx = dy;
+      activeDrag.handleEl.style.top = `${activeDrag.origTopPx + dy}px`;
+      activeDrag.handleEl.classList.add("dragging");
+      return;
+    }
+
+    if (activeDrag.mode === "marquee") {
+      const curX = (e.clientX - activeDrag.surfaceRect.left) / scale;
+      const curY = (e.clientY - activeDrag.surfaceRect.top) / scale;
+      if (!activeDrag.moved && Math.hypot(curX - activeDrag.startX, curY - activeDrag.startY) < 4) return;
+      activeDrag.moved = true;
+      const x0 = Math.min(activeDrag.startX, curX);
+      const y0 = Math.min(activeDrag.startY, curY);
+      const w = Math.abs(curX - activeDrag.startX);
+      const h = Math.abs(curY - activeDrag.startY);
+      activeDrag.rect = { x0, y0, x1: x0 + w, y1: y0 + h };
+      if (!marqueeEl && surface) {
+        marqueeEl = document.createElement("div");
+        marqueeEl.className = "marquee-box";
+        surface.appendChild(marqueeEl);
+      }
+      if (marqueeEl) {
+        marqueeEl.style.left = `${x0}px`;
+        marqueeEl.style.top = `${y0}px`;
+        marqueeEl.style.width = `${w}px`;
+        marqueeEl.style.height = `${h}px`;
+      }
+      return;
+    }
+
     const dx = (e.clientX - activeDrag.startClientX) / scale;
     const dy = (e.clientY - activeDrag.startClientY) / scale;
     if (!activeDrag.moved && Math.hypot(dx, dy) < 3) return;
     activeDrag.moved = true;
 
+    if (activeDrag.mode === "move") {
+      let effDx = dx;
+      let effDy = dy;
+      let snapX = null;
+      let snapY = null;
+
+      // Center snap based on combined bounding box
+      const minX = Math.min(...activeDrag.items.map((i) => i.origX));
+      const maxX = Math.max(...activeDrag.items.map((i) => i.origX + i.origW));
+      const minY = Math.min(...activeDrag.items.map((i) => i.origY));
+      const maxY = Math.max(...activeDrag.items.map((i) => i.origY + i.origH));
+      const cxSlide = deck.slideWidthPx / 2;
+      const cySlide = deck.slideHeightPx / 2;
+      const boxCx = (minX + maxX) / 2 + dx;
+      const boxCy = (minY + maxY) / 2 + dy;
+      if (Math.abs(boxCx - cxSlide) < 6) {
+        effDx = cxSlide - (minX + maxX) / 2;
+        snapX = cxSlide;
+      }
+      if (Math.abs(boxCy - cySlide) < 6) {
+        effDy = cySlide - (minY + maxY) / 2;
+        snapY = cySlide;
+      }
+
+      activeDrag.effDx = effDx;
+      activeDrag.effDy = effDy;
+
+      if (surface) {
+        showSnapGuides(surface, snapX, snapY);
+        for (const item of activeDrag.items) {
+          const domEl = surface.querySelector(`.pptx-el[data-elem-path="${item.path}"]`);
+          const selBox = surface.querySelector(`.pptx-selection-box[data-elem-path="${item.path}"]`);
+          for (const node of [domEl, selBox]) {
+            if (!node) continue;
+            node.style.left = `${item.origX + effDx}px`;
+            node.style.top = `${item.origY + effDy}px`;
+          }
+        }
+        const grp = surface.querySelector(".pptx-selection-group-bounds");
+        if (grp) {
+          grp.style.left = `${minX + effDx}px`;
+          grp.style.top = `${minY + effDy}px`;
+        }
+      }
+      return;
+    }
+
+    // Resize single element
     let nx = activeDrag.origX;
     let ny = activeDrag.origY;
     let nw = activeDrag.origW;
     let nh = activeDrag.origH;
-    let snapX = null;
-    let snapY = null;
-
-    if (activeDrag.mode === "move") {
-      nx = activeDrag.origX + dx;
-      ny = activeDrag.origY + dy;
-      // Snap to slide horizontal / vertical center (within 6px)
-      const cxSlide = deck.slideWidthPx / 2;
-      const cySlide = deck.slideHeightPx / 2;
-      if (Math.abs((nx + nw / 2) - cxSlide) < 6) {
-        nx = cxSlide - nw / 2;
-        snapX = cxSlide;
-      }
-      if (Math.abs((ny + nh / 2) - cySlide) < 6) {
-        ny = cySlide - nh / 2;
-        snapY = cySlide;
-      }
-    } else {
-      const dir = activeDrag.dir;
-      if (dir.includes("e")) nw = Math.max(16, activeDrag.origW + dx);
-      if (dir.includes("s")) nh = Math.max(16, activeDrag.origH + dy);
-      if (dir.includes("w")) {
-        const clamped = Math.min(dx, activeDrag.origW - 16);
-        nx = activeDrag.origX + clamped;
-        nw = activeDrag.origW - clamped;
-      }
-      if (dir.includes("n")) {
-        const clamped = Math.min(dy, activeDrag.origH - 16);
-        ny = activeDrag.origY + clamped;
-        nh = activeDrag.origH - clamped;
-      }
+    const dir = activeDrag.dir;
+    if (dir.includes("e")) nw = Math.max(16, activeDrag.origW + dx);
+    if (dir.includes("s")) nh = Math.max(16, activeDrag.origH + dy);
+    if (dir.includes("w")) {
+      const clamped = Math.min(dx, activeDrag.origW - 16);
+      nx = activeDrag.origX + clamped;
+      nw = activeDrag.origW - clamped;
     }
-
+    if (dir.includes("n")) {
+      const clamped = Math.min(dy, activeDrag.origH - 16);
+      ny = activeDrag.origY + clamped;
+      nh = activeDrag.origH - clamped;
+    }
     activeDrag.next = { x: nx, y: ny, w: nw, h: nh };
-    const surface = slideStageEl.querySelector(".pptx-slide-surface");
+
     if (surface) {
-      showSnapGuides(surface, snapX, snapY);
       const domEl = surface.querySelector(`.pptx-el[data-elem-path="${activeDrag.elemPath}"]`);
       const selBox = surface.querySelector(".pptx-selection-box");
       for (const node of [domEl, selBox]) {
@@ -746,18 +1010,62 @@ export async function mountPptxEditor(container, { bytes, fileType, readOnly, in
   function onPointerUp() {
     window.removeEventListener("pointermove", onPointerMove);
     window.removeEventListener("pointerup", onPointerUp);
-    clearSnapGuides();
+    clearGuidesAndMarquee();
     const drag = activeDrag;
     activeDrag = null;
-    if (!drag || !drag.moved || !drag.next) return;
-    mutate(() =>
-      deck.updateElementTransform(st.slideIndex, drag.elemPath, {
-        x: pxToEmu(drag.next.x),
-        y: pxToEmu(drag.next.y),
-        cx: pxToEmu(drag.next.w),
-        cy: pxToEmu(drag.next.h),
-      }),
-    );
+    if (!drag || !drag.moved) return;
+
+    if (drag.mode === "table-col") {
+      mutate(() => deck.resizeTableCol(st.slideIndex, drag.elemPath, drag.colIndex, pxToEmu(drag.deltaPx)));
+      return;
+    }
+    if (drag.mode === "table-row") {
+      mutate(() => deck.setTableRowHeight(st.slideIndex, drag.elemPath, drag.rowIndex, drag.origHeightEmu + pxToEmu(drag.deltaPx)));
+      return;
+    }
+    if (drag.mode === "marquee" && drag.rect) {
+      const { x0, y0, x1, y1 } = drag.rect;
+      const slideData = deck.getSlideData(st.slideIndex);
+      const hitPaths = (slideData?.elements || [])
+        .filter((el) => {
+          if (!el.editable) return false;
+          const ex0 = emuToPx(el.xfrm.x);
+          const ey0 = emuToPx(el.xfrm.y);
+          const ex1 = ex0 + emuToPx(el.xfrm.cx);
+          const ey1 = ey0 + emuToPx(el.xfrm.cy);
+          return !(ex1 < x0 || ex0 > x1 || ey1 < y0 || ey0 > y1);
+        })
+        .map((el) => el.path);
+      st.selectedCell = null;
+      if (drag.additive) {
+        st.selectedPaths = Array.from(new Set([...st.selectedPaths, ...hitPaths]));
+      } else {
+        st.selectedPaths = hitPaths;
+      }
+      renderActiveSlide();
+      return;
+    }
+    if (drag.mode === "move" && Number.isFinite(drag.effDx)) {
+      mutate(() =>
+        deck.moveElements(
+          st.slideIndex,
+          drag.items.map((i) => i.path),
+          pxToEmu(drag.effDx),
+          pxToEmu(drag.effDy),
+        ),
+      );
+      return;
+    }
+    if (drag.mode === "resize" && drag.next) {
+      mutate(() =>
+        deck.updateElementTransform(st.slideIndex, drag.elemPath, {
+          x: pxToEmu(drag.next.x),
+          y: pxToEmu(drag.next.y),
+          cx: pxToEmu(drag.next.w),
+          cy: pxToEmu(drag.next.h),
+        }),
+      );
+    }
   }
 
   slideStageEl.addEventListener("dblclick", (e) => {
@@ -775,19 +1083,38 @@ export async function mountPptxEditor(container, { bytes, fileType, readOnly, in
     }
   });
 
-  /* Toolbar Actions */
+  /* Style Patching (works for single shape, multi-selected shapes, OR selected table cell!) */
   const patchStyle = (patch) => {
-    if (st.selectedPath === null) return;
-    mutate(() => deck.updateElementStyle(st.slideIndex, st.selectedPath, patch));
+    if (st.selectedPaths.length === 0) return;
+    if (st.selectedCell && st.selectedPaths.length === 1 && st.selectedPaths[0] === st.selectedCell.elemPath) {
+      mutate(() =>
+        deck.updateTableCellStyle(
+          st.slideIndex,
+          st.selectedCell.elemPath,
+          st.selectedCell.row,
+          st.selectedCell.col,
+          patch,
+        ),
+      );
+      return;
+    }
+    mutate(() => {
+      let ok = false;
+      for (const p of st.selectedPaths) {
+        if (deck.updateElementStyle(st.slideIndex, p, patch)) ok = true;
+      }
+      return ok;
+    });
   };
 
+  /* Toolbar Actions */
   qAct("undo").addEventListener("click", undo);
   qAct("redo").addEventListener("click", redo);
   qAct("save").addEventListener("click", () => { closeInlineEditor(true); onSaveRequest(); });
 
   qAct("add-text").addEventListener("click", () => {
     const p = mutate(() => deck.addShape(st.slideIndex, { kind: "textbox" }));
-    if (p) { st.selectedPath = p; renderActiveSlide(); openInlineShapeEditor(p); }
+    if (p) { st.selectedPaths = [p]; st.selectedCell = null; renderActiveSlide(); openInlineShapeEditor(p); }
   });
 
   shapePickerEl.addEventListener("change", () => {
@@ -795,17 +1122,17 @@ export async function mountPptxEditor(container, { bytes, fileType, readOnly, in
     shapePickerEl.value = "";
     if (!kind) return;
     const p = mutate(() => deck.addShape(st.slideIndex, { kind }));
-    if (p) { st.selectedPath = p; renderActiveSlide(); }
+    if (p) { st.selectedPaths = [p]; st.selectedCell = null; renderActiveSlide(); }
   });
 
   qAct("add-arrow").addEventListener("click", () => {
     const p = mutate(() => deck.addConnector(st.slideIndex, { tailEnd: "triangle" }));
-    if (p) { st.selectedPath = p; renderActiveSlide(); }
+    if (p) { st.selectedPaths = [p]; st.selectedCell = null; renderActiveSlide(); }
   });
 
   qAct("add-table").addEventListener("click", () => {
     const p = mutate(() => deck.addTable(st.slideIndex, { rows: 3, cols: 3 }));
-    if (p) { st.selectedPath = p; renderActiveSlide(); }
+    if (p) { st.selectedPaths = [p]; st.selectedCell = { elemPath: p, row: 0, col: 0 }; renderActiveSlide(); }
   });
 
   qAct("add-image").addEventListener("click", () => imageInputEl.click());
@@ -825,22 +1152,20 @@ export async function mountPptxEditor(container, { bytes, fileType, readOnly, in
         heightPx: dims.height,
       }),
     );
-    if (p) { st.selectedPath = p; renderActiveSlide(); }
+    if (p) { st.selectedPaths = [p]; st.selectedCell = null; renderActiveSlide(); }
   });
 
-  slideBgInputEl.addEventListener("change", () => {
-    mutate(() => deck.setSlideBackground(st.slideIndex, slideBgInputEl.value));
-  });
-  qAct("slide-bg-reset").addEventListener("click", () => {
-    mutate(() => deck.setSlideBackground(st.slideIndex, null));
-  });
+  slideBgInputEl.addEventListener("change", () => mutate(() => deck.setSlideBackground(st.slideIndex, slideBgInputEl.value)));
+  qAct("slide-bg-reset").addEventListener("click", () => mutate(() => deck.setSlideBackground(st.slideIndex, null)));
 
-  fontFamilyEl.addEventListener("change", () => {
-    if (fontFamilyEl.value) patchStyle({ fontFamily: fontFamilyEl.value });
-  });
+  fontFamilyEl.addEventListener("change", () => { if (fontFamilyEl.value) patchStyle({ fontFamily: fontFamilyEl.value }); });
   qAct("font-dec").addEventListener("click", () => patchStyle({ fontSizePt: Math.max(6, (Number(fontSizeEl.value) || 18) - 2) }));
   qAct("font-inc").addEventListener("click", () => patchStyle({ fontSizePt: Math.min(144, (Number(fontSizeEl.value) || 18) + 2) }));
   fontSizeEl.addEventListener("change", () => { if (Number.isFinite(Number(fontSizeEl.value))) patchStyle({ fontSizePt: Number(fontSizeEl.value) }); });
+  lineHeightEl.addEventListener("change", () => {
+    const val = Number(lineHeightEl.value);
+    if (Number.isFinite(val) && val > 0) patchStyle({ lineHeight: val });
+  });
   qAct("bold").addEventListener("click", () => patchStyle({ bold: !qAct("bold").classList.contains("active") }));
   qAct("italic").addEventListener("click", () => patchStyle({ italic: !qAct("italic").classList.contains("active") }));
   qAct("underline").addEventListener("click", () => patchStyle({ underline: !qAct("underline").classList.contains("active") }));
@@ -849,10 +1174,12 @@ export async function mountPptxEditor(container, { bytes, fileType, readOnly, in
   qAct("align-l").addEventListener("click", () => patchStyle({ align: "l" }));
   qAct("align-c").addEventListener("click", () => patchStyle({ align: "ctr" }));
   qAct("align-r").addEventListener("click", () => patchStyle({ align: "r" }));
+  qAct("align-j").addEventListener("click", () => patchStyle({ align: "just" }));
   qAct("valign-t").addEventListener("click", () => patchStyle({ valign: "t" }));
   qAct("valign-c").addEventListener("click", () => patchStyle({ valign: "ctr" }));
   qAct("valign-b").addEventListener("click", () => patchStyle({ valign: "b" }));
   colorTextEl.addEventListener("change", () => patchStyle({ textColor: colorTextEl.value }));
+
   colorFillEl.addEventListener("change", () => patchStyle({ fillColor: colorFillEl.value, fillOpacity: Number(fillOpacityEl.value) || 1 }));
   fillOpacityEl.addEventListener("change", () => patchStyle({ fillOpacity: Number(fillOpacityEl.value) || 1 }));
   qAct("nofill").addEventListener("click", () => patchStyle({ noFill: true }));
@@ -861,38 +1188,80 @@ export async function mountPptxEditor(container, { bytes, fileType, readOnly, in
   strokeDashEl.addEventListener("change", () => patchStyle({ strokeDash: strokeDashEl.value }));
   qAct("nostroke").addEventListener("click", () => patchStyle({ noStroke: true }));
   qAct("rotate-cw").addEventListener("click", () => {
-    const el = findElementByPath(deck.getSlideData(st.slideIndex)?.elements || [], st.selectedPath);
+    const el = findElementByPath(deck.getSlideData(st.slideIndex)?.elements || [], primaryPath());
     patchStyle({ rotation: ((el?.xfrm.rot || 0) + 15) % 360 });
   });
   qAct("rotate-0").addEventListener("click", () => patchStyle({ rotation: 0 }));
 
-  qAct("tbl-add-row").addEventListener("click", () => mutate(() => deck.addTableRow(st.slideIndex, st.selectedPath)));
-  qAct("tbl-del-row").addEventListener("click", () => mutate(() => deck.deleteTableRow(st.slideIndex, st.selectedPath)));
-  qAct("tbl-add-col").addEventListener("click", () => mutate(() => deck.addTableCol(st.slideIndex, st.selectedPath)));
-  qAct("tbl-del-col").addEventListener("click", () => mutate(() => deck.deleteTableCol(st.slideIndex, st.selectedPath)));
+  /* Table Cell Background & Numeric Sizing & Row/Col Controls */
+  cellFillEl.addEventListener("change", () => {
+    if (!st.selectedCell) return;
+    mutate(() => deck.updateTableCellStyle(st.slideIndex, st.selectedCell.elemPath, st.selectedCell.row, st.selectedCell.col, { fillColor: cellFillEl.value }));
+  });
+  qAct("cell-nofill").addEventListener("click", () => {
+    if (!st.selectedCell) return;
+    mutate(() => deck.updateTableCellStyle(st.slideIndex, st.selectedCell.elemPath, st.selectedCell.row, st.selectedCell.col, { noFill: true }));
+  });
+  cellColWEl.addEventListener("change", () => {
+    const p = primaryPath();
+    const px = Number(cellColWEl.value);
+    if (!p || !Number.isFinite(px)) return;
+    mutate(() => deck.setTableColWidth(st.slideIndex, p, st.selectedCell?.col ?? 0, pxToEmu(px)));
+  });
+  cellRowHEl.addEventListener("change", () => {
+    const p = primaryPath();
+    const px = Number(cellRowHEl.value);
+    if (!p || !Number.isFinite(px)) return;
+    mutate(() => deck.setTableRowHeight(st.slideIndex, p, st.selectedCell?.row ?? 0, pxToEmu(px)));
+  });
+  qAct("tbl-add-row").addEventListener("click", () => mutate(() => deck.addTableRow(st.slideIndex, primaryPath())));
+  qAct("tbl-del-row").addEventListener("click", () => mutate(() => deck.deleteTableRow(st.slideIndex, primaryPath(), st.selectedCell?.row ?? -1)));
+  qAct("tbl-add-col").addEventListener("click", () => mutate(() => deck.addTableCol(st.slideIndex, primaryPath())));
+  qAct("tbl-del-col").addEventListener("click", () => mutate(() => deck.deleteTableCol(st.slideIndex, primaryPath(), st.selectedCell?.col ?? -1)));
 
-  qAct("center-h").addEventListener("click", () => mutate(() => deck.alignElementOnSlide(st.slideIndex, st.selectedPath, "centerH")));
-  qAct("center-v").addEventListener("click", () => mutate(() => deck.alignElementOnSlide(st.slideIndex, st.selectedPath, "centerV")));
+  /* Multi-Select & Single Alignment */
+  for (const [act, mode] of [
+    ["align-obj-l", "left"],
+    ["align-obj-ch", "centerH"],
+    ["align-obj-r", "right"],
+    ["align-obj-t", "top"],
+    ["align-obj-cv", "centerV"],
+    ["align-obj-b", "bottom"],
+    ["dist-h", "distributeH"],
+    ["dist-v", "distributeV"],
+    ["center-h", "centerH"],
+    ["center-v", "centerV"],
+  ]) {
+    qAct(act).addEventListener("click", () => mutate(() => deck.alignElements(st.slideIndex, st.selectedPaths, mode)));
+  }
+
   for (const [act, dir] of [["z-forward", "forward"], ["z-backward", "backward"], ["z-front", "front"], ["z-back", "back"]]) {
     qAct(act).addEventListener("click", () => {
-      const next = mutate(() => deck.reorderElementZ(st.slideIndex, st.selectedPath, dir));
-      if (next !== null) { st.selectedPath = next; renderActiveSlide(); }
+      const next = mutate(() => deck.reorderElementZ(st.slideIndex, primaryPath(), dir));
+      if (next !== null) { st.selectedPaths = [next]; renderActiveSlide(); }
     });
   }
+
   qAct("dup-el").addEventListener("click", () => {
-    const dup = mutate(() => deck.duplicateElement(st.slideIndex, st.selectedPath));
-    if (dup) { st.selectedPath = dup; renderActiveSlide(); }
+    const created = mutate(() => deck.duplicateElements(st.slideIndex, st.selectedPaths));
+    if (Array.isArray(created) && created.length > 0) {
+      st.selectedPaths = created;
+      st.selectedCell = null;
+      renderActiveSlide();
+    }
   });
+
   qAct("del-el").addEventListener("click", () => {
-    const target = st.selectedPath;
-    st.selectedPath = null;
-    mutate(() => deck.deleteElement(st.slideIndex, target));
+    const targets = [...st.selectedPaths];
+    st.selectedPaths = [];
+    st.selectedCell = null;
+    mutate(() => deck.deleteElements(st.slideIndex, targets));
   });
 
   /* Slide Rail */
   qAct("slide-add").addEventListener("click", () => {
     const idx = mutate(() => deck.addBlankSlide(st.slideIndex), { refreshRail: true });
-    if (typeof idx === "number" && idx >= 0) { st.slideIndex = idx; st.selectedPath = null; renderAll(); }
+    if (typeof idx === "number" && idx >= 0) { st.slideIndex = idx; st.selectedPaths = []; st.selectedCell = null; renderAll(); }
   });
   qAct("slide-up").addEventListener("click", () => {
     if (mutate(() => deck.reorderSlide(st.slideIndex, st.slideIndex - 1), { refreshRail: true })) { st.slideIndex -= 1; renderAll(); }
@@ -902,13 +1271,14 @@ export async function mountPptxEditor(container, { bytes, fileType, readOnly, in
   });
   qAct("slide-dup").addEventListener("click", () => {
     const idx = mutate(() => deck.duplicateSlide(st.slideIndex), { refreshRail: true });
-    if (typeof idx === "number" && idx >= 0) { st.slideIndex = idx; st.selectedPath = null; renderAll(); }
+    if (typeof idx === "number" && idx >= 0) { st.slideIndex = idx; st.selectedPaths = []; st.selectedCell = null; renderAll(); }
   });
   qAct("slide-hide").addEventListener("click", () => mutate(() => deck.toggleHideSlide(st.slideIndex), { refreshRail: true }));
   qAct("slide-del").addEventListener("click", () => {
     if (mutate(() => deck.deleteSlide(st.slideIndex), { refreshRail: true })) {
       st.slideIndex = Math.min(st.slideIndex, deck.slideCount - 1);
-      st.selectedPath = null;
+      st.selectedPaths = [];
+      st.selectedCell = null;
       renderAll();
     }
   });
@@ -958,7 +1328,8 @@ export async function mountPptxEditor(container, { bytes, fileType, readOnly, in
         c.classList.toggle("active", Number(c.dataset.slideIndex) === st.slideIndex);
       }
     }
-    st.selectedPath = m.elemPath;
+    st.selectedPaths = m.elemPath !== null ? [m.elemPath] : [];
+    st.selectedCell = m.kind === "table" ? { elemPath: m.elemPath, row: m.rowIndex, col: m.colIndex } : null;
     if (m.kind === "notes") { notesPanelEl.hidden = false; qAct("notes").classList.add("active"); }
     renderActiveSlide();
   }
@@ -993,7 +1364,7 @@ export async function mountPptxEditor(container, { bytes, fileType, readOnly, in
     closeInlineEditor(true);
     st.presenting = Boolean(on);
     rootEl.classList.toggle("presenting", st.presenting);
-    if (st.presenting) st.selectedPath = null;
+    if (st.presenting) { st.selectedPaths = []; st.selectedCell = null; }
     renderActiveSlide();
     requestAnimationFrame(applyScale);
   };
@@ -1004,31 +1375,43 @@ export async function mountPptxEditor(container, { bytes, fileType, readOnly, in
 
   const onKeyDown = (e) => {
     const mod = e.ctrlKey || e.metaKey;
-    const inInput = document.activeElement && (document.activeElement.tagName === "INPUT" || document.activeElement.tagName === "TEXTAREA" || document.activeElement.tagName === "SELECT");
+    const inInput = document.activeElement && ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName);
 
     if (e.key === "Escape") {
       if (st.presenting) { e.preventDefault(); setPresenting(false); return; }
       if (!searchBarEl.hidden) { qAct("search-close").click(); return; }
-      if (st.selectedPath !== null) { st.selectedPath = null; renderActiveSlide(); }
+      if (st.selectedPaths.length > 0 || st.selectedCell) { st.selectedPaths = []; st.selectedCell = null; renderActiveSlide(); }
       return;
     }
     if (mod && e.key.toLowerCase() === "f") { e.preventDefault(); searchBarEl.hidden = false; searchInputEl.focus(); searchInputEl.select(); return; }
     if (mod && e.key.toLowerCase() === "s") { e.preventDefault(); closeInlineEditor(true); onSaveRequest(); return; }
     if (inInput) return;
 
+    if (mod && e.key.toLowerCase() === "a") {
+      e.preventDefault();
+      const slideData = deck.getSlideData(st.slideIndex);
+      st.selectedPaths = (slideData?.elements || []).filter((el) => el.editable).map((el) => el.path);
+      st.selectedCell = null;
+      renderActiveSlide();
+      return;
+    }
     if (mod && e.key.toLowerCase() === "z") { e.preventDefault(); if (e.shiftKey) redo(); else undo(); return; }
     if (mod && e.key.toLowerCase() === "y") { e.preventDefault(); redo(); return; }
-    if (mod && e.key.toLowerCase() === "c" && st.selectedPath !== null) {
-      st.clipboard = deck.copyElement(st.slideIndex, st.selectedPath);
+    if (mod && e.key.toLowerCase() === "c" && st.selectedPaths.length > 0) {
+      st.clipboard = st.selectedPaths.map((p) => deck.copyElement(st.slideIndex, p)).filter(Boolean);
       return;
     }
-    if (mod && e.key.toLowerCase() === "v" && st.clipboard && !readOnly) {
+    if (mod && e.key.toLowerCase() === "v" && st.clipboard.length > 0 && !readOnly) {
       e.preventDefault();
-      const pasted = mutate(() => deck.pasteElement(st.slideIndex, st.clipboard));
-      if (pasted) { st.selectedPath = pasted; renderActiveSlide(); }
+      const pasted = mutate(() => st.clipboard.map((c) => deck.pasteElement(st.slideIndex, c)).filter(Boolean));
+      if (Array.isArray(pasted) && pasted.length > 0) {
+        st.selectedPaths = pasted;
+        st.selectedCell = null;
+        renderActiveSlide();
+      }
       return;
     }
-    if (mod && e.key.toLowerCase() === "d" && st.selectedPath !== null) { e.preventDefault(); qAct("dup-el").click(); return; }
+    if (mod && e.key.toLowerCase() === "d" && st.selectedPaths.length > 0) { e.preventDefault(); qAct("dup-el").click(); return; }
     if (e.key === "F5") { e.preventDefault(); setPresenting(!st.presenting); return; }
 
     if (st.presenting) {
@@ -1037,29 +1420,21 @@ export async function mountPptxEditor(container, { bytes, fileType, readOnly, in
       return;
     }
 
-    if ((e.key === "Delete" || e.key === "Backspace") && st.selectedPath !== null && !readOnly) {
+    if ((e.key === "Delete" || e.key === "Backspace") && st.selectedPaths.length > 0 && !readOnly) {
       e.preventDefault();
       qAct("del-el").click();
       return;
     }
-    if (st.selectedPath !== null && !readOnly && ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.key)) {
-      const el = findElementByPath(deck.getSlideData(st.slideIndex)?.elements || [], st.selectedPath);
-      if (el?.editable) {
-        e.preventDefault();
-        const step = e.shiftKey ? 10 : 2;
-        const dx = e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0;
-        const dy = e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0;
-        mutate(() => deck.updateElementTransform(st.slideIndex, st.selectedPath, {
-          x: el.xfrm.x + pxToEmu(dx),
-          y: el.xfrm.y + pxToEmu(dy),
-          cx: el.xfrm.cx,
-          cy: el.xfrm.cy,
-        }));
-        return;
-      }
+    if (st.selectedPaths.length > 0 && !readOnly && ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.key)) {
+      e.preventDefault();
+      const step = e.shiftKey ? 10 : 2;
+      const dx = e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0;
+      const dy = e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0;
+      mutate(() => deck.moveElements(st.slideIndex, st.selectedPaths, pxToEmu(dx), pxToEmu(dy)));
+      return;
     }
-    if (e.key === "PageDown" || (st.selectedPath === null && e.key === "ArrowRight")) { e.preventDefault(); selectSlide(st.slideIndex + 1); }
-    else if (e.key === "PageUp" || (st.selectedPath === null && e.key === "ArrowLeft")) { e.preventDefault(); selectSlide(st.slideIndex - 1); }
+    if (e.key === "PageDown" || (st.selectedPaths.length === 0 && e.key === "ArrowRight")) { e.preventDefault(); selectSlide(st.slideIndex + 1); }
+    else if (e.key === "PageUp" || (st.selectedPaths.length === 0 && e.key === "ArrowLeft")) { e.preventDefault(); selectSlide(st.slideIndex - 1); }
   };
 
   window.addEventListener("keydown", onKeyDown);
@@ -1076,6 +1451,7 @@ export async function mountPptxEditor(container, { bytes, fileType, readOnly, in
     exportBytes: () => deck.exportBytes(),
     dispose: () => {
       closeInlineEditor(false);
+      clearGuidesAndMarquee();
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerup", onPointerUp);

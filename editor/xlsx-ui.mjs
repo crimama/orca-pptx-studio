@@ -26,6 +26,15 @@ export async function mountXlsxEditor(container, { bytes, fileType, readOnly, in
           <button data-act="row-del" class="btn btn-danger" title="현재 행 삭제">− 행 삭제</button>
           <button data-act="clear-cell" class="btn" title="셀 비우기 (Delete)">셀 지우기</button>
         </div>
+        <div class="divider"></div>
+        <div class="toolbar-group">
+          <button data-act="align-l" class="btn btn-icon" title="셀 왼쪽 정렬">좌</button>
+          <button data-act="align-c" class="btn btn-icon" title="셀 가운데 정렬">중</button>
+          <button data-act="align-r" class="btn btn-icon" title="셀 오른쪽 정렬">우</button>
+          <button data-act="valign-t" class="btn btn-icon" title="셀 위쪽 맞춤">상</button>
+          <button data-act="valign-c" class="btn btn-icon" title="셀 세로 중앙">중</button>
+          <button data-act="valign-b" class="btn btn-icon" title="셀 아래쪽 맞춤">하</button>
+        </div>
         <span class="spacer"></span>
         <button data-act="find" class="btn" title="검색 (Ctrl+F)">검색</button>
         <button data-act="save" class="btn btn-primary" title="저장 (Ctrl+S)">저장</button>
@@ -249,31 +258,86 @@ export async function mountXlsxEditor(container, { bytes, fileType, readOnly, in
     const table = document.createElement("table");
     table.className = "xlsx-grid";
 
-    // Header row
+    // Header row with drag-to-resize column handles
     const thead = document.createElement("thead");
     const htr = document.createElement("tr");
     const corner = document.createElement("th");
     corner.className = "xlsx-corner";
     htr.appendChild(corner);
-    for (let c = 0; c < data.colCount; c++) {
+    const visibleRows = Math.min(400, data.rowCount);
+    const visibleCols = Math.min(60, data.colCount);
+    for (let c = 0; c < visibleCols; c++) {
       const th = document.createElement("th");
       th.className = "xlsx-col-hdr";
+      const wPx = data.colWidthsPx?.get(c) || 104;
+      th.style.width = `${wPx}px`;
+      th.style.minWidth = `${wPx}px`;
       th.textContent = colIndexToLetters(c);
+      if (!readOnly) {
+        const resizer = document.createElement("div");
+        resizer.className = "xlsx-col-resizer";
+        resizer.addEventListener("pointerdown", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          const startX = e.clientX;
+          const startW = th.offsetWidth || wPx;
+          let nextW = startW;
+          const onMove = (ev) => {
+            nextW = Math.max(36, startW + (ev.clientX - startX));
+            th.style.width = `${nextW}px`;
+            th.style.minWidth = `${nextW}px`;
+          };
+          const onUp = () => {
+            window.removeEventListener("pointermove", onMove);
+            window.removeEventListener("pointerup", onUp);
+            if (Math.abs(nextW - startW) >= 2) {
+              mutate(() => wb.setColWidth(st.sheetIndex, c, nextW));
+            }
+          };
+          window.addEventListener("pointermove", onMove);
+          window.addEventListener("pointerup", onUp);
+        });
+        th.appendChild(resizer);
+      }
       htr.appendChild(th);
     }
     thead.appendChild(htr);
     table.appendChild(thead);
 
-    // Data rows (cap visible rows at 400 for smooth DOM performance on giant sheets)
-    const visibleRows = Math.min(400, data.rowCount);
-    const visibleCols = Math.min(60, data.colCount);
     const tbody = document.createElement("tbody");
 
     for (let r = 0; r < visibleRows; r++) {
       const tr = document.createElement("tr");
+      const hPx = data.rowHeightsPx?.get(r) || 24;
+      tr.style.height = `${hPx}px`;
       const rth = document.createElement("th");
       rth.className = "xlsx-row-hdr";
       rth.textContent = String(r + 1);
+      if (!readOnly) {
+        const rResizer = document.createElement("div");
+        rResizer.className = "xlsx-row-resizer";
+        rResizer.addEventListener("pointerdown", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          const startY = e.clientY;
+          const startH = tr.offsetHeight || hPx;
+          let nextH = startH;
+          const onMove = (ev) => {
+            nextH = Math.max(18, startH + (ev.clientY - startY));
+            tr.style.height = `${nextH}px`;
+          };
+          const onUp = () => {
+            window.removeEventListener("pointermove", onMove);
+            window.removeEventListener("pointerup", onUp);
+            if (Math.abs(nextH - startH) >= 2) {
+              mutate(() => wb.setRowHeight(st.sheetIndex, r, nextH));
+            }
+          };
+          window.addEventListener("pointermove", onMove);
+          window.addEventListener("pointerup", onUp);
+        });
+        rth.appendChild(rResizer);
+      }
       tr.appendChild(rth);
 
       for (let c = 0; c < visibleCols; c++) {
@@ -297,6 +361,9 @@ export async function mountXlsxEditor(container, { bytes, fileType, readOnly, in
           if (cell.style?.font?.color) td.style.color = cell.style.font.color;
           if (cell.style?.align) td.style.textAlign = cell.style.align;
           else if (/^-?\d+(\.\d+)?%?$/.test(cell.display)) td.style.textAlign = "right";
+          if (cell.style?.valign) {
+            td.style.verticalAlign = cell.style.valign === "top" ? "top" : cell.style.valign === "bottom" ? "bottom" : "middle";
+          }
         }
         if (r === st.selRow && c === st.selCol) td.classList.add("selected");
         if (hitSet.has(key)) td.classList.add("pptx-search-hit");
@@ -341,6 +408,12 @@ export async function mountXlsxEditor(container, { bytes, fileType, readOnly, in
   qAct("row-add").addEventListener("click", () => mutate(() => wb.insertRow(st.sheetIndex, st.selRow)));
   qAct("row-del").addEventListener("click", () => mutate(() => wb.deleteRow(st.sheetIndex, st.selRow)));
   qAct("clear-cell").addEventListener("click", () => mutate(() => wb.setCellValue(st.sheetIndex, st.selRow, st.selCol, "")));
+  qAct("align-l").addEventListener("click", () => mutate(() => wb.setCellAlignment(st.sheetIndex, st.selRow, st.selCol, { horizontal: "left" })));
+  qAct("align-c").addEventListener("click", () => mutate(() => wb.setCellAlignment(st.sheetIndex, st.selRow, st.selCol, { horizontal: "center" })));
+  qAct("align-r").addEventListener("click", () => mutate(() => wb.setCellAlignment(st.sheetIndex, st.selRow, st.selCol, { horizontal: "right" })));
+  qAct("valign-t").addEventListener("click", () => mutate(() => wb.setCellAlignment(st.sheetIndex, st.selRow, st.selCol, { vertical: "top" })));
+  qAct("valign-c").addEventListener("click", () => mutate(() => wb.setCellAlignment(st.sheetIndex, st.selRow, st.selCol, { vertical: "center" })));
+  qAct("valign-b").addEventListener("click", () => mutate(() => wb.setCellAlignment(st.sheetIndex, st.selRow, st.selCol, { vertical: "bottom" })));
   qAct("sheet-add").addEventListener("click", () => {
     const idx = mutate(() => wb.addSheet());
     if (typeof idx === "number" && idx >= 0) { st.sheetIndex = idx; st.selRow = 0; st.selCol = 0; render(); }

@@ -167,6 +167,10 @@ function parseParagraph(pEl, blockIndex, styles, rels) {
   const listLevel = numPr ? (Number(wAttr(ilvlEl, "val")) || 0) : -1;
   const indEl = pPr ? child(pPr, "ind") : null;
   const indentLeftPx = indEl ? Math.round(((Number(wAttr(indEl, "left")) || 0) / 20) * (96 / 72)) : 0;
+  const spcEl = pPr ? child(pPr, "spacing") : null;
+  const rawLine = spcEl ? Number(wAttr(spcEl, "line")) : NaN;
+  const lineRule = spcEl ? (wAttr(spcEl, "lineRule") || "auto") : "auto";
+  const lineHeight = Number.isFinite(rawLine) && rawLine > 0 && lineRule === "auto" ? rawLine / 240 : null;
 
   const headingLevel = styleDef?.headingLevel || 0;
   const defaultSize = headingLevel === 1 ? 20 : headingLevel === 2 ? 16 : headingLevel === 3 ? 13.5 : 11;
@@ -228,6 +232,7 @@ function parseParagraph(pEl, blockIndex, styles, rels) {
     align,
     listLevel,
     indentLeftPx,
+    lineHeight,
     runs,
     images,
     plainText,
@@ -235,8 +240,19 @@ function parseParagraph(pEl, blockIndex, styles, rels) {
 }
 
 function parseWordTable(tblEl, blockIndex, styles, rels) {
+  const tblGrid = child(tblEl, "tblGrid");
+  const colWidthsPx = tblGrid
+    ? children(tblGrid, "gridCol").map((gc) => {
+        const twips = Number(wAttr(gc, "w"));
+        return Number.isFinite(twips) && twips > 0 ? Math.round(twips / 15) : 0;
+      })
+    : [];
   const rows = [];
   for (const trEl of children(tblEl, "tr")) {
+    const trPr = child(trEl, "trPr");
+    const trH = trPr ? child(trPr, "trHeight") : null;
+    const hTwips = trH ? Number(wAttr(trH, "val")) : NaN;
+    const heightPx = Number.isFinite(hTwips) && hTwips > 0 ? Math.round(hTwips / 15) : 0;
     const cells = [];
     for (const tcEl of children(trEl, "tc")) {
       const tcPr = child(tcEl, "tcPr");
@@ -247,6 +263,8 @@ function parseWordTable(tblEl, blockIndex, styles, rels) {
       const vMergeContinue = Boolean(vMergeEl && vMergeVal !== "restart");
       const shdEl = tcPr ? child(tcPr, "shd") : null;
       const fill = shdEl ? parseColorHex(wAttr(shdEl, "fill")) : null;
+      const vAlignEl = tcPr ? child(tcPr, "vAlign") : null;
+      const valign = vAlignEl ? (wAttr(vAlignEl, "val") || "top") : "top";
 
       const paragraphs = children(tcEl, "p").map((p, i) => parseParagraph(p, i, styles, rels));
       const plainText = paragraphs.map((p) => p.plainText).join("\n");
@@ -254,15 +272,19 @@ function parseWordTable(tblEl, blockIndex, styles, rels) {
         gridSpan,
         vMergeContinue,
         fill,
+        valign,
+        align: paragraphs[0]?.align || "left",
+        lineHeight: paragraphs[0]?.lineHeight || null,
         paragraphs,
         plainText,
       });
     }
-    rows.push({ cells });
+    rows.push({ heightPx, cells });
   }
   return {
     kind: "table",
     blockIndex,
+    colWidthsPx,
     rows,
   };
 }
@@ -443,6 +465,16 @@ export class DocxDocument {
       const jc = createEl(doc, NS_W, "w:jc");
       jc.setAttribute("w:val", patch.align);
       pPr.appendChild(jc);
+    }
+
+    if (Number.isFinite(patch.lineHeight)) {
+      let spc = child(pPr, "spacing");
+      if (!spc) {
+        spc = createEl(doc, NS_W, "w:spacing");
+        pPr.appendChild(spc);
+      }
+      spc.setAttribute("w:line", String(Math.round(Math.max(0.5, Math.min(4, patch.lineHeight)) * 240)));
+      spc.setAttribute("w:lineRule", "auto");
     }
 
     const hasRunPatch =
@@ -657,6 +689,104 @@ export class DocxDocument {
     const rows = children(tbl, "tr");
     if (rows.length <= 1) return false;
     tbl.removeChild(rows[rows.length - 1]);
+    this.dirtyParts.add("word/document.xml");
+    return true;
+  }
+
+  updateTableCellStyle(blockIndex, rowIndex, colIndex, patch) {
+    const doc = this.xmlDocs.get("word/document.xml");
+    const tbl = this._getBlockNodes()[blockIndex];
+    if (!doc || !tbl || localName(tbl) !== "tbl") return false;
+    const tr = children(tbl, "tr")[rowIndex];
+    const tc = tr ? children(tr, "tc")[colIndex] : null;
+    if (!tc) return false;
+
+    if (patch.valign) {
+      let tcPr = child(tc, "tcPr");
+      if (!tcPr) {
+        tcPr = createEl(doc, NS_W, "w:tcPr");
+        tc.insertBefore(tcPr, tc.firstChild);
+      }
+      removeChildren(tcPr, ["vAlign"]);
+      const va = createEl(doc, NS_W, "w:vAlign");
+      va.setAttribute("w:val", patch.valign);
+      tcPr.appendChild(va);
+    }
+
+    if (patch.align || Number.isFinite(patch.lineHeight)) {
+      for (const p of children(tc, "p")) {
+        let pPr = child(p, "pPr");
+        if (!pPr) {
+          pPr = createEl(doc, NS_W, "w:pPr");
+          p.insertBefore(pPr, p.firstChild);
+        }
+        if (patch.align) {
+          removeChildren(pPr, ["jc"]);
+          const jc = createEl(doc, NS_W, "w:jc");
+          jc.setAttribute("w:val", patch.align);
+          pPr.appendChild(jc);
+        }
+        if (Number.isFinite(patch.lineHeight)) {
+          let spc = child(pPr, "spacing");
+          if (!spc) {
+            spc = createEl(doc, NS_W, "w:spacing");
+            pPr.appendChild(spc);
+          }
+          spc.setAttribute("w:line", String(Math.round(Math.max(0.5, Math.min(4, patch.lineHeight)) * 240)));
+          spc.setAttribute("w:lineRule", "auto");
+        }
+      }
+    }
+    this.dirtyParts.add("word/document.xml");
+    return true;
+  }
+
+  setTableColWidth(blockIndex, colIndex, widthPx) {
+    const doc = this.xmlDocs.get("word/document.xml");
+    const tbl = this._getBlockNodes()[blockIndex];
+    if (!doc || !tbl || localName(tbl) !== "tbl" || !Number.isFinite(widthPx)) return false;
+    const twips = String(Math.max(400, Math.round(widthPx * 15)));
+    const tblGrid = child(tbl, "tblGrid");
+    if (tblGrid) {
+      const gc = children(tblGrid, "gridCol")[colIndex];
+      if (gc) gc.setAttribute("w:w", twips);
+    }
+    for (const tr of children(tbl, "tr")) {
+      const tc = children(tr, "tc")[colIndex];
+      if (!tc) continue;
+      let tcPr = child(tc, "tcPr");
+      if (!tcPr) {
+        tcPr = createEl(doc, NS_W, "w:tcPr");
+        tc.insertBefore(tcPr, tc.firstChild);
+      }
+      let tcW = child(tcPr, "tcW");
+      if (!tcW) {
+        tcW = createEl(doc, NS_W, "w:tcW");
+        tcPr.insertBefore(tcW, tcPr.firstChild);
+      }
+      tcW.setAttribute("w:w", twips);
+      tcW.setAttribute("w:type", "dxa");
+    }
+    this.dirtyParts.add("word/document.xml");
+    return true;
+  }
+
+  setTableRowHeight(blockIndex, rowIndex, heightPx) {
+    const doc = this.xmlDocs.get("word/document.xml");
+    const tbl = this._getBlockNodes()[blockIndex];
+    if (!doc || !tbl || localName(tbl) !== "tbl" || !Number.isFinite(heightPx)) return false;
+    const tr = children(tbl, "tr")[rowIndex];
+    if (!tr) return false;
+    let trPr = child(tr, "trPr");
+    if (!trPr) {
+      trPr = createEl(doc, NS_W, "w:trPr");
+      tr.insertBefore(trPr, tr.firstChild);
+    }
+    removeChildren(trPr, ["trHeight"]);
+    const th = createEl(doc, NS_W, "w:trHeight");
+    th.setAttribute("w:val", String(Math.max(240, Math.round(heightPx * 15))));
+    th.setAttribute("w:hRule", "atLeast");
+    trPr.appendChild(th);
     this.dirtyParts.add("word/document.xml");
     return true;
   }

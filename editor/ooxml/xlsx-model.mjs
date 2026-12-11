@@ -144,6 +144,7 @@ function parseStyles(stylesDoc) {
         numFmtId,
         numFmtCode: numFmts.get(numFmtId) || "",
         align: alignEl ? attr(alignEl, "horizontal") || null : null,
+        valign: alignEl ? attr(alignEl, "vertical") || null : null,
       });
     }
   }
@@ -373,12 +374,31 @@ export class XlsxWorkbook {
     const sheetData = child(root, "sheetData");
 
     const cells = new Map(); // key `${r},${c}` -> { row, col, ref, display, raw, formula, style }
+    const colWidthsPx = new Map();
+    const rowHeightsPx = new Map();
     let maxRow = 0;
     let maxCol = 0;
+
+    const colsEl = child(root, "cols");
+    if (colsEl) {
+      for (const colEl of children(colsEl, "col")) {
+        const min = (numAttr(colEl, "min", 1) || 1) - 1;
+        const max = (numAttr(colEl, "max", min + 1) || min + 1) - 1;
+        const wChars = numAttr(colEl, "width", null);
+        if (wChars !== null && wChars > 0) {
+          const px = Math.max(32, Math.round(wChars * 7.5 + 8));
+          for (let c = min; c <= Math.min(max, 80); c++) colWidthsPx.set(c, px);
+        }
+      }
+    }
 
     if (sheetData) {
       for (const rowEl of children(sheetData, "row")) {
         const r1 = numAttr(rowEl, "r", null);
+        const htPt = numAttr(rowEl, "ht", null);
+        if (r1 !== null && htPt !== null && htPt > 0) {
+          rowHeightsPx.set(r1 - 1, Math.max(18, Math.round(htPt * (96 / 72))));
+        }
         let fallbackCol = 0;
         for (const cEl of children(rowEl, "c")) {
           const refStr = attr(cEl, "r");
@@ -486,6 +506,8 @@ export class XlsxWorkbook {
       path: meta.path,
       rowCount: Math.max(20, maxRow + 6),
       colCount: Math.max(10, maxCol + 4),
+      colWidthsPx,
+      rowHeightsPx,
       cells,
       merges,
     };
@@ -612,6 +634,141 @@ export class XlsxWorkbook {
       cEl.appendChild(isEl);
     }
 
+    this.dirtyParts.add(meta.path);
+    return true;
+  }
+
+  setColWidth(sheetIndex, col0, widthPx) {
+    const meta = this.sheets[sheetIndex];
+    if (!meta || col0 < 0 || !Number.isFinite(widthPx)) return false;
+    const doc = this.xmlDocs.get(meta.path);
+    if (!doc) return false;
+    const root = doc.documentElement;
+    let colsEl = child(root, "cols");
+    if (!colsEl) {
+      colsEl = createEl(doc, NS_SS, "cols");
+      const sheetData = child(root, "sheetData");
+      root.insertBefore(colsEl, sheetData || null);
+    }
+    const c1 = col0 + 1;
+    const wChars = Math.max(3, Number(((Math.max(32, widthPx) - 8) / 7.5).toFixed(2)));
+    let colEl = null;
+    for (const c of children(colsEl, "col")) {
+      if (numAttr(c, "min", 0) === c1 && numAttr(c, "max", 0) === c1) {
+        colEl = c;
+        break;
+      }
+    }
+    if (!colEl) {
+      colEl = createEl(doc, NS_SS, "col");
+      colEl.setAttribute("min", String(c1));
+      colEl.setAttribute("max", String(c1));
+      colsEl.appendChild(colEl);
+    }
+    colEl.setAttribute("width", String(wChars));
+    colEl.setAttribute("customWidth", "1");
+    this.dirtyParts.add(meta.path);
+    return true;
+  }
+
+  setRowHeight(sheetIndex, row0, heightPx) {
+    const meta = this.sheets[sheetIndex];
+    if (!meta || row0 < 0 || !Number.isFinite(heightPx)) return false;
+    const doc = this.xmlDocs.get(meta.path);
+    if (!doc) return false;
+    let sheetData = child(doc.documentElement, "sheetData");
+    if (!sheetData) {
+      sheetData = createEl(doc, NS_SS, "sheetData");
+      doc.documentElement.appendChild(sheetData);
+    }
+    const r1 = row0 + 1;
+    let rowEl = null;
+    for (const r of children(sheetData, "row")) {
+      const rn = numAttr(r, "r", 0);
+      if (rn === r1) { rowEl = r; break; }
+      if (rn > r1) {
+        rowEl = createEl(doc, NS_SS, "row");
+        rowEl.setAttribute("r", String(r1));
+        sheetData.insertBefore(rowEl, r);
+        break;
+      }
+    }
+    if (!rowEl) {
+      rowEl = createEl(doc, NS_SS, "row");
+      rowEl.setAttribute("r", String(r1));
+      sheetData.appendChild(rowEl);
+    }
+    const pt = Number((Math.max(18, heightPx) * (72 / 96)).toFixed(2));
+    rowEl.setAttribute("ht", String(pt));
+    rowEl.setAttribute("customHeight", "1");
+    this.dirtyParts.add(meta.path);
+    return true;
+  }
+
+  setCellAlignment(sheetIndex, row0, col0, { horizontal, vertical } = {}) {
+    const meta = this.sheets[sheetIndex];
+    if (!meta || row0 < 0 || col0 < 0) return false;
+    const sheetDoc = this.xmlDocs.get(meta.path);
+    if (!sheetDoc) return false;
+
+    // Ensure xl/styles.xml exists
+    let stylesDoc = this.xmlDocs.get("xl/styles.xml");
+    if (!stylesDoc) {
+      stylesDoc = this.parseXml(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="${NS_SS}">
+  <fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts>
+  <fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>
+  <borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
+  <cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellXfs>
+</styleSheet>`);
+      this.xmlDocs.set("xl/styles.xml", stylesDoc);
+    }
+
+    // Ensure cell exists
+    let sheetData = child(sheetDoc.documentElement, "sheetData");
+    if (!sheetData) {
+      sheetData = createEl(sheetDoc, NS_SS, "sheetData");
+      sheetDoc.documentElement.appendChild(sheetData);
+    }
+    const r1 = row0 + 1;
+    const targetRef = formatCellRef(row0, col0);
+    let rowEl = children(sheetData, "row").find((r) => numAttr(r, "r", 0) === r1);
+    if (!rowEl) {
+      rowEl = createEl(sheetDoc, NS_SS, "row");
+      rowEl.setAttribute("r", String(r1));
+      sheetData.appendChild(rowEl);
+    }
+    let cEl = children(rowEl, "c").find((c) => attr(c, "r") === targetRef);
+    if (!cEl) {
+      cEl = createEl(sheetDoc, NS_SS, "c");
+      cEl.setAttribute("r", targetRef);
+      rowEl.appendChild(cEl);
+    }
+
+    let cellXfs = child(stylesDoc.documentElement, "cellXfs");
+    if (!cellXfs) {
+      cellXfs = createEl(stylesDoc, NS_SS, "cellXfs");
+      stylesDoc.documentElement.appendChild(cellXfs);
+    }
+    const xfsList = children(cellXfs, "xf");
+    const curStyleIdx = numAttr(cEl, "s", 0) || 0;
+    const baseXf = xfsList[curStyleIdx] || xfsList[0];
+    const newXf = baseXf ? baseXf.cloneNode(true) : createEl(stylesDoc, NS_SS, "xf");
+    newXf.setAttribute("applyAlignment", "1");
+    let alignEl = child(newXf, "alignment");
+    if (!alignEl) {
+      alignEl = createEl(stylesDoc, NS_SS, "alignment");
+      newXf.appendChild(alignEl);
+    }
+    if (horizontal) alignEl.setAttribute("horizontal", horizontal);
+    if (vertical) alignEl.setAttribute("vertical", vertical);
+    cellXfs.appendChild(newXf);
+    const newIdx = xfsList.length;
+    cellXfs.setAttribute("count", String(newIdx + 1));
+    cEl.setAttribute("s", String(newIdx));
+
+    this.styles = parseStyles(stylesDoc);
+    this.dirtyParts.add("xl/styles.xml");
     this.dirtyParts.add(meta.path);
     return true;
   }

@@ -1367,6 +1367,7 @@ export class PptxDeck {
     // Text formatting on <p:txBody>
     const hasTextPatch =
       Number.isFinite(patch.fontSizePt) ||
+      Number.isFinite(patch.lineHeight) ||
       typeof patch.bold === "boolean" ||
       typeof patch.italic === "boolean" ||
       typeof patch.underline === "boolean" ||
@@ -1380,88 +1381,100 @@ export class PptxDeck {
     if (hasTextPatch && tag === "sp") {
       const txBody = child(el, "txBody");
       if (txBody) {
-        if (patch.valign) {
-          let bodyPr = child(txBody, "bodyPr");
-          if (!bodyPr) {
-            bodyPr = createEl(doc, NS_A, "a:bodyPr");
-            txBody.insertBefore(bodyPr, txBody.firstChild);
-          }
-          bodyPr.setAttribute("anchor", patch.valign);
-        }
-        for (const p of children(txBody, "p")) {
-          if (patch.align || typeof patch.bullet === "boolean") {
-            let pPr = child(p, "pPr");
-            if (!pPr) {
-              pPr = createEl(doc, NS_A, "a:pPr");
-              p.insertBefore(pPr, p.firstChild);
-            }
-            if (patch.align) pPr.setAttribute("algn", patch.align);
-            if (typeof patch.bullet === "boolean") {
-              removeChildren(pPr, ["buNone", "buChar", "buAutoNum"]);
-              if (patch.bullet) {
-                const bu = createEl(doc, NS_A, "a:buChar");
-                bu.setAttribute("char", "•");
-                pPr.appendChild(bu);
-              } else {
-                pPr.appendChild(createEl(doc, NS_A, "a:buNone"));
-              }
-            }
-          }
-          const rPrTargets = [];
-          for (const r of children(p, "r")) {
-            let rPr = child(r, "rPr");
-            if (!rPr) {
-              rPr = createEl(doc, NS_A, "a:rPr");
-              r.insertBefore(rPr, r.firstChild);
-            }
-            rPrTargets.push(rPr);
-          }
-          const endParaRPr = child(p, "endParaRPr");
-          if (endParaRPr) rPrTargets.push(endParaRPr);
-
-          for (const rPr of rPrTargets) {
-            if (Number.isFinite(patch.fontSizePt)) {
-              rPr.setAttribute("sz", String(Math.round(Math.max(6, patch.fontSizePt) * 100)));
-            }
-            if (typeof patch.bold === "boolean") {
-              rPr.setAttribute("b", patch.bold ? "1" : "0");
-            }
-            if (typeof patch.italic === "boolean") {
-              rPr.setAttribute("i", patch.italic ? "1" : "0");
-            }
-            if (typeof patch.underline === "boolean") {
-              rPr.setAttribute("u", patch.underline ? "sng" : "none");
-            }
-            if (typeof patch.strike === "boolean") {
-              rPr.setAttribute("strike", patch.strike ? "sngStrike" : "noStrike");
-            }
-            if (patch.textColor) {
-              const hex = cssToOoxmlHex(patch.textColor);
-              if (hex) {
-                removeChildren(rPr, ["noFill", "solidFill", "gradFill"]);
-                const sf = createEl(doc, NS_A, "a:solidFill");
-                const clr = createEl(doc, NS_A, "a:srgbClr");
-                clr.setAttribute("val", hex);
-                sf.appendChild(clr);
-                rPr.insertBefore(sf, rPr.firstChild);
-              }
-            }
-            if (patch.fontFamily) {
-              removeChildren(rPr, ["latin", "ea"]);
-              const latin = createEl(doc, NS_A, "a:latin");
-              latin.setAttribute("typeface", patch.fontFamily);
-              const ea = createEl(doc, NS_A, "a:ea");
-              ea.setAttribute("typeface", patch.fontFamily);
-              rPr.appendChild(latin);
-              rPr.appendChild(ea);
-            }
-          }
-        }
+        this._applyTxBodyStylePatch(doc, txBody, patch, true);
       }
     }
 
     this._markDirty(entry.path);
     return true;
+  }
+
+  _applyTxBodyStylePatch(doc, txBody, patch, applyBodyAnchor = true) {
+    if (applyBodyAnchor && patch.valign) {
+      let bodyPr = child(txBody, "bodyPr");
+      if (!bodyPr) {
+        bodyPr = createEl(doc, NS_A, "a:bodyPr");
+        txBody.insertBefore(bodyPr, txBody.firstChild);
+      }
+      bodyPr.setAttribute("anchor", patch.valign);
+    }
+    for (const p of children(txBody, "p")) {
+      if (patch.align || typeof patch.bullet === "boolean" || Number.isFinite(patch.lineHeight)) {
+        let pPr = child(p, "pPr");
+        if (!pPr) {
+          pPr = createEl(doc, NS_A, "a:pPr");
+          p.insertBefore(pPr, p.firstChild);
+        }
+        if (patch.align) pPr.setAttribute("algn", patch.align);
+        if (Number.isFinite(patch.lineHeight)) {
+          removeChildren(pPr, ["lnSpc"]);
+          const lnSpc = createEl(doc, NS_A, "a:lnSpc");
+          const spcPct = createEl(doc, NS_A, "a:spcPct");
+          spcPct.setAttribute("val", String(Math.round(Math.max(0.5, Math.min(4, patch.lineHeight)) * 100000)));
+          lnSpc.appendChild(spcPct);
+          pPr.insertBefore(lnSpc, pPr.firstChild);
+        }
+        if (typeof patch.bullet === "boolean") {
+          removeChildren(pPr, ["buNone", "buChar", "buAutoNum"]);
+          if (patch.bullet) {
+            const bu = createEl(doc, NS_A, "a:buChar");
+            bu.setAttribute("char", "•");
+            pPr.appendChild(bu);
+          } else {
+            pPr.appendChild(createEl(doc, NS_A, "a:buNone"));
+          }
+        }
+      }
+      const rPrTargets = [];
+      for (const r of children(p, "r")) {
+        let rPr = child(r, "rPr");
+        if (!rPr) {
+          rPr = createEl(doc, NS_A, "a:rPr");
+          r.insertBefore(rPr, r.firstChild);
+        }
+        rPrTargets.push(rPr);
+      }
+      const endParaRPr = child(p, "endParaRPr");
+      if (endParaRPr) rPrTargets.push(endParaRPr);
+
+      for (const rPr of rPrTargets) {
+        if (Number.isFinite(patch.fontSizePt)) {
+          rPr.setAttribute("sz", String(Math.round(Math.max(6, patch.fontSizePt) * 100)));
+        }
+        if (typeof patch.bold === "boolean") {
+          rPr.setAttribute("b", patch.bold ? "1" : "0");
+        }
+        if (typeof patch.italic === "boolean") {
+          rPr.setAttribute("i", patch.italic ? "1" : "0");
+        }
+        if (typeof patch.underline === "boolean") {
+          rPr.setAttribute("u", patch.underline ? "sng" : "none");
+        }
+        if (typeof patch.strike === "boolean") {
+          rPr.setAttribute("strike", patch.strike ? "sngStrike" : "noStrike");
+        }
+        if (patch.textColor) {
+          const hex = cssToOoxmlHex(patch.textColor);
+          if (hex) {
+            removeChildren(rPr, ["noFill", "solidFill", "gradFill"]);
+            const sf = createEl(doc, NS_A, "a:solidFill");
+            const clr = createEl(doc, NS_A, "a:srgbClr");
+            clr.setAttribute("val", hex);
+            sf.appendChild(clr);
+            rPr.insertBefore(sf, rPr.firstChild);
+          }
+        }
+        if (patch.fontFamily) {
+          removeChildren(rPr, ["latin", "ea"]);
+          const latin = createEl(doc, NS_A, "a:latin");
+          latin.setAttribute("typeface", patch.fontFamily);
+          const ea = createEl(doc, NS_A, "a:ea");
+          ea.setAttribute("typeface", patch.fontFamily);
+          rPr.appendChild(latin);
+          rPr.appendChild(ea);
+        }
+      }
+    }
   }
 
   addShape(slideIndex, { kind = "textbox", x, y, cx, cy, text = "" } = {}) {
@@ -1840,6 +1853,231 @@ export class PptxDeck {
     }
     this._markDirty(entry.path);
     return true;
+  }
+
+  updateTableCellStyle(slideIndex, elemPath, rowIndex, colIndex, patch) {
+    const entry = this.slideEntries[slideIndex];
+    if (!entry) return false;
+    const doc = this.xmlDocs.get(entry.path);
+    const el = doc ? resolveElementXmlNode(doc, elemPath) : null;
+    const tbl = el ? findFirst(el, "tbl") : null;
+    const tr = tbl ? children(tbl, "tr")[rowIndex] : null;
+    const tc = tr ? children(tr, "tc")[colIndex] : null;
+    if (!tc) return false;
+
+    const txBody = child(tc, "txBody");
+    if (txBody) {
+      this._applyTxBodyStylePatch(doc, txBody, patch, false);
+    }
+
+    if (patch.valign || patch.fillColor || patch.noFill) {
+      let tcPr = child(tc, "tcPr");
+      if (!tcPr) {
+        tcPr = createEl(doc, NS_A, "a:tcPr");
+        tc.appendChild(tcPr);
+      }
+      if (patch.valign) {
+        tcPr.setAttribute("anchor", patch.valign);
+      }
+      if (patch.noFill || patch.fillColor) {
+        removeChildren(tcPr, ["noFill", "solidFill", "gradFill", "blipFill", "pattFill"]);
+        if (patch.noFill) {
+          tcPr.appendChild(createEl(doc, NS_A, "a:noFill"));
+        } else {
+          const hex = cssToOoxmlHex(patch.fillColor);
+          if (hex) {
+            const sf = createEl(doc, NS_A, "a:solidFill");
+            const clr = createEl(doc, NS_A, "a:srgbClr");
+            clr.setAttribute("val", hex);
+            sf.appendChild(clr);
+            tcPr.appendChild(sf);
+          }
+        }
+      }
+    }
+
+    this._markDirty(entry.path);
+    return true;
+  }
+
+  resizeTableCol(slideIndex, elemPath, colIndex, deltaEmu) {
+    const entry = this.slideEntries[slideIndex];
+    if (!entry || !Number.isFinite(deltaEmu)) return false;
+    const doc = this.xmlDocs.get(entry.path);
+    const el = doc ? resolveElementXmlNode(doc, elemPath) : null;
+    const tbl = el ? findFirst(el, "tbl") : null;
+    const tblGrid = tbl ? child(tbl, "tblGrid") : null;
+    const cols = tblGrid ? children(tblGrid, "gridCol") : [];
+    if (colIndex < 0 || colIndex >= cols.length) return false;
+
+    const minW = 240000;
+    const curW = numAttr(cols[colIndex], "w", 1000000) || 1000000;
+    if (colIndex < cols.length - 1) {
+      const nextW = numAttr(cols[colIndex + 1], "w", 1000000) || 1000000;
+      const clampedDelta = Math.max(-(curW - minW), Math.min(nextW - minW, Math.round(deltaEmu)));
+      cols[colIndex].setAttribute("w", String(curW + clampedDelta));
+      cols[colIndex + 1].setAttribute("w", String(nextW - clampedDelta));
+    } else {
+      const nextW = Math.max(minW, curW + Math.round(deltaEmu));
+      cols[colIndex].setAttribute("w", String(nextW));
+      const totalW = cols.reduce((sum, c) => sum + (numAttr(c, "w", 0) || 0), 0);
+      const xfrm = child(el, "xfrm");
+      const ext = xfrm ? child(xfrm, "ext") : null;
+      if (ext && totalW > 0) ext.setAttribute("cx", String(totalW));
+    }
+    this._markDirty(entry.path);
+    return true;
+  }
+
+  setTableColWidth(slideIndex, elemPath, colIndex, widthEmu) {
+    const entry = this.slideEntries[slideIndex];
+    if (!entry || !Number.isFinite(widthEmu)) return false;
+    const doc = this.xmlDocs.get(entry.path);
+    const el = doc ? resolveElementXmlNode(doc, elemPath) : null;
+    const tbl = el ? findFirst(el, "tbl") : null;
+    const tblGrid = tbl ? child(tbl, "tblGrid") : null;
+    const cols = tblGrid ? children(tblGrid, "gridCol") : [];
+    if (colIndex < 0 || colIndex >= cols.length) return false;
+
+    cols[colIndex].setAttribute("w", String(Math.max(240000, Math.round(widthEmu))));
+    const totalW = cols.reduce((sum, c) => sum + (numAttr(c, "w", 0) || 0), 0);
+    const xfrm = child(el, "xfrm");
+    const ext = xfrm ? child(xfrm, "ext") : null;
+    if (ext && totalW > 0) ext.setAttribute("cx", String(totalW));
+    this._markDirty(entry.path);
+    return true;
+  }
+
+  setTableRowHeight(slideIndex, elemPath, rowIndex, heightEmu) {
+    const entry = this.slideEntries[slideIndex];
+    if (!entry || !Number.isFinite(heightEmu)) return false;
+    const doc = this.xmlDocs.get(entry.path);
+    const el = doc ? resolveElementXmlNode(doc, elemPath) : null;
+    const tbl = el ? findFirst(el, "tbl") : null;
+    const rows = tbl ? children(tbl, "tr") : [];
+    if (rowIndex < 0 || rowIndex >= rows.length) return false;
+
+    rows[rowIndex].setAttribute("h", String(Math.max(180000, Math.round(heightEmu))));
+    const totalH = rows.reduce((sum, r) => sum + (numAttr(r, "h", 370840) || 370840), 0);
+    const xfrm = child(el, "xfrm");
+    const ext = xfrm ? child(xfrm, "ext") : null;
+    if (ext && totalH > 0) ext.setAttribute("cy", String(totalH));
+    this._markDirty(entry.path);
+    return true;
+  }
+
+  moveElements(slideIndex, elemPaths, dxEmu, dyEmu) {
+    const slideData = this.getSlideData(slideIndex);
+    if (!slideData || !Array.isArray(elemPaths) || elemPaths.length === 0) return false;
+    let changed = false;
+    for (const p of elemPaths) {
+      const el = slideData.elements.find((e) => e.path === p);
+      if (!el || !el.editable) continue;
+      if (
+        this.updateElementTransform(slideIndex, p, {
+          x: el.xfrm.x + dxEmu,
+          y: el.xfrm.y + dyEmu,
+          cx: el.xfrm.cx,
+          cy: el.xfrm.cy,
+        })
+      ) {
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  alignElements(slideIndex, elemPaths, mode) {
+    const slideData = this.getSlideData(slideIndex);
+    if (!slideData || !Array.isArray(elemPaths) || elemPaths.length === 0) return false;
+    const items = elemPaths
+      .map((p) => slideData.elements.find((e) => e.path === p))
+      .filter((e) => e && e.editable);
+    if (items.length === 0) return false;
+    if (items.length === 1) {
+      if (mode === "centerH" || mode === "centerV") {
+        return this.alignElementOnSlide(slideIndex, items[0].path, mode);
+      }
+      if (mode === "left") return this.updateElementTransform(slideIndex, items[0].path, { x: 0, y: items[0].xfrm.y, cx: items[0].xfrm.cx, cy: items[0].xfrm.cy });
+      if (mode === "right") return this.updateElementTransform(slideIndex, items[0].path, { x: this.slideWidthEmu - items[0].xfrm.cx, y: items[0].xfrm.y, cx: items[0].xfrm.cx, cy: items[0].xfrm.cy });
+      if (mode === "top") return this.updateElementTransform(slideIndex, items[0].path, { x: items[0].xfrm.x, y: 0, cx: items[0].xfrm.cx, cy: items[0].xfrm.cy });
+      if (mode === "bottom") return this.updateElementTransform(slideIndex, items[0].path, { x: items[0].xfrm.x, y: this.slideHeightEmu - items[0].xfrm.cy, cx: items[0].xfrm.cx, cy: items[0].xfrm.cy });
+      return false;
+    }
+
+    const minX = Math.min(...items.map((e) => e.xfrm.x));
+    const maxR = Math.max(...items.map((e) => e.xfrm.x + e.xfrm.cx));
+    const midX = (minX + maxR) / 2;
+    const minY = Math.min(...items.map((e) => e.xfrm.y));
+    const maxB = Math.max(...items.map((e) => e.xfrm.y + e.xfrm.cy));
+    const midY = (minY + maxB) / 2;
+
+    if (mode === "distributeH" && items.length >= 3) {
+      const sorted = [...items].sort((a, b) => a.xfrm.x - b.xfrm.x);
+      const totalW = sorted.reduce((s, e) => s + e.xfrm.cx, 0);
+      const span = (sorted[sorted.length - 1].xfrm.x + sorted[sorted.length - 1].xfrm.cx) - sorted[0].xfrm.x;
+      const gap = (span - totalW) / (sorted.length - 1);
+      let cursor = sorted[0].xfrm.x;
+      for (const e of sorted) {
+        this.updateElementTransform(slideIndex, e.path, { x: cursor, y: e.xfrm.y, cx: e.xfrm.cx, cy: e.xfrm.cy });
+        cursor += e.xfrm.cx + gap;
+      }
+      return true;
+    }
+    if (mode === "distributeV" && items.length >= 3) {
+      const sorted = [...items].sort((a, b) => a.xfrm.y - b.xfrm.y);
+      const totalH = sorted.reduce((s, e) => s + e.xfrm.cy, 0);
+      const span = (sorted[sorted.length - 1].xfrm.y + sorted[sorted.length - 1].xfrm.cy) - sorted[0].xfrm.y;
+      const gap = (span - totalH) / (sorted.length - 1);
+      let cursor = sorted[0].xfrm.y;
+      for (const e of sorted) {
+        this.updateElementTransform(slideIndex, e.path, { x: e.xfrm.x, y: cursor, cx: e.xfrm.cx, cy: e.xfrm.cy });
+        cursor += e.xfrm.cy + gap;
+      }
+      return true;
+    }
+
+    for (const e of items) {
+      let nx = e.xfrm.x;
+      let ny = e.xfrm.y;
+      if (mode === "left") nx = minX;
+      else if (mode === "centerH") nx = midX - e.xfrm.cx / 2;
+      else if (mode === "right") nx = maxR - e.xfrm.cx;
+      else if (mode === "top") ny = minY;
+      else if (mode === "centerV") ny = midY - e.xfrm.cy / 2;
+      else if (mode === "bottom") ny = maxB - e.xfrm.cy;
+      this.updateElementTransform(slideIndex, e.path, { x: nx, y: ny, cx: e.xfrm.cx, cy: e.xfrm.cy });
+    }
+    return true;
+  }
+
+  deleteElements(slideIndex, elemPaths) {
+    if (!Array.isArray(elemPaths) || elemPaths.length === 0) return false;
+    // Delete highest indices first so earlier indices remain stable
+    const sorted = [...new Set(elemPaths)].sort((a, b) => {
+      const pa = String(a).split(".").map(Number);
+      const pb = String(b).split(".").map(Number);
+      for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+        const d = (pb[i] ?? -1) - (pa[i] ?? -1);
+        if (d !== 0) return d;
+      }
+      return 0;
+    });
+    let removed = false;
+    for (const p of sorted) {
+      if (this.deleteElement(slideIndex, p)) removed = true;
+    }
+    return removed;
+  }
+
+  duplicateElements(slideIndex, elemPaths) {
+    if (!Array.isArray(elemPaths) || elemPaths.length === 0) return [];
+    const created = [];
+    for (const p of elemPaths) {
+      const next = this.duplicateElement(slideIndex, p);
+      if (next) created.push(next);
+    }
+    return created;
   }
 
   addImage(slideIndex, { bytes, mimeType = "image/png", widthPx = 400, heightPx = 300 } = {}) {
